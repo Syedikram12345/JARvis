@@ -122,12 +122,14 @@ function createCommandEngine({ platform = process.platform, now = () => new Date
         if (isAllowedHttpsUrl(target)) {
           return { message: 'I can open that website after you confirm.', action: { type: 'openUrl', url: target, label: `Open ${new URL(target).hostname}` } };
         }
-        return { message: 'I can only open approved apps or public HTTPS websites.' };
+        if (/^[a-z][a-z0-9+.-]*:/i.test(target)) return { message: 'I can only open approved apps or public HTTPS websites.' };
+        // Natural app/site requests are interpreted by the local model below.
       }
 
       try {
         const answer = await chat(text);
         if (typeof answer === 'string' && answer.trim()) return { message: answer.slice(0, 8000) };
+        if (answer && typeof answer.message === 'string') return answer;
       } catch {
         return { message: 'I could not reach the local model. Check that it is running and selected in settings.' };
       }

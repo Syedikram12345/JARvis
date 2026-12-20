@@ -125,3 +125,7 @@ ol { padding-left: 18px; line-height: 1.7; }
 @keyframes arrive { from { opacity: 0; transform: translateY(5px) scale(.98); } to { opacity: 1; transform: none; } }
 @media (max-height: 520px) { .welcome-orb { height: 100px; } .welcome-orb .jelly-space { transform: scale(.7); } .welcome-card { padding-top: 10px; } }
 @media (prefers-reduced-motion: reduce) { *, *:before, *:after { animation: none !important; transition: none !important; } }
+
+.ai-settings .field-label { margin-top: 15px; }
+.ai-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
+.ai-settings code { overflow-wrap: anywhere; }

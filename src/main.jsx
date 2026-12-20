@@ -4,7 +4,7 @@ import { ArrowRight, Check, ChevronLeft, Command, Mic, Power, Settings, Shield, 
 import { useVoice } from './voice';
 import './styles.css';
 const desktop = Boolean(window.jarvis);
-const defaults = { color: '#9c92ff', voice: '', rate: 0, volume: 80, alwaysOnTop: true, model: '', allowApps: true, allowWeb: true, allowClipboard: true, allowNotes: true, preferredName: 'Boss', onboardingComplete: false };
+const defaults = { color: '#9c92ff', voice: '', rate: 0, volume: 80, alwaysOnTop: true, model: '', speechEngine: 'auto', neuralVoice: 'af_heart', allowApps: true, allowWeb: true, allowClipboard: true, allowNotes: true, preferredName: 'Boss', onboardingComplete: false };
 const colors = [
   { name: 'Iris', value: '#9c92ff' }, { name: 'Glacier', value: '#72cbe8' },
   { name: 'Jade', value: '#7bd9b1' }, { name: 'Rose', value: '#ed9eb8' }, { name: 'Amber', value: '#e8bc7c' }
@@ -47,6 +47,7 @@ function App() {
   const [position, setPosition] = useState(null);
   const drag = useRef(null);
   const busyRef = useRef(false);
+  const requestId = useRef(0);
   const live = useRef({});
   const panelBody = useRef(null);
   const menuRef = useRef(null);
@@ -111,6 +112,8 @@ function App() {
     return () => window.speechSynthesis?.removeEventListener('voiceschanged', refresh);
   }, []);
   async function openPanel(next) {
+    requestId.current++; busyRef.current = false; setBusy(false);
+    if (desktop) await window.jarvis.cancelReply();
     setMenu(null); setSaved(''); setError('');
     await voice.stop(); setPanel(next);
   }
@@ -121,7 +124,7 @@ function App() {
   }
   async function navigate(next) {
     if (next === 'toggle-listen' || next === 'listen') return toggleListening();
-    if (next === 'hide') { setMenu(null); return voice.stop(); }
+    if (next === 'hide') { requestId.current++; busyRef.current = false; setBusy(false); setMenu(null); return voice.stop(); }
     if (['none', 'settings', 'admin', 'command', 'welcome'].includes(next)) return openPanel(next);
   }
   live.current = { settings, panel, welcome, navigate, openPanel, toggleListening };
@@ -147,7 +150,12 @@ function App() {
     if (!text || busyRef.current) return;
     const command = text.replace(/[.!?]+$/, '').toLowerCase();
     if (['stop listening', 'go to sleep'].includes(command)) { await voice.stop(); setPanel('none'); return; }
+    if (['new conversation', 'clear conversation', 'forget this conversation'].includes(command)) {
+      if (desktop) await window.jarvis.clearConversation();
+      setMessage('A fresh start. What would you like to talk about?'); setConfirmation(null); setPanel('response'); return;
+    }
     if (command === 'open settings') return openPanel('settings');
+    const id = ++requestId.current;
     setError(''); busyRef.current = true; setBusy(true); setInput('');
     try {
       await voice.pause();
@@ -158,10 +166,11 @@ function App() {
         else result = await window.jarvis.execute(text);
       } else if (/\b(time|date)\b/.test(command)) result = { message: new Date().toLocaleString(undefined, { dateStyle: 'full', timeStyle: 'short' }) };
       else result = { message: 'This is a visual preview. Run the Windows companion for local voice and computer commands. Nothing was changed on your computer.' };
+      if (id !== requestId.current) return;
       setMessage(result.message); setConfirmation(result.confirmation || null); setPanel('response');
       await voice.speak(result.message);
-    } catch (e) { setError(e.message || 'That request could not be completed.'); setPanel('response'); }
-    finally { busyRef.current = false; setBusy(false); voice.resume(); }
+    } catch (e) { if (id === requestId.current) { setError(e.message || 'That request could not be completed.'); setPanel('response'); } }
+    finally { if (id === requestId.current) { busyRef.current = false; setBusy(false); voice.resume(); } }
   }
   function showMenu(e) {
     e.preventDefault();
@@ -228,8 +237,8 @@ function App() {
       {error && <p role="alert">{error}</p>}<div className="welcome-hints"><span>Click to talk</span><span>Drag to move</span><span>Right-click for more</span></div>
       <small>{desktop ? 'Free, local Windows voice. Your microphone stays off until you ask.' : 'Visual preview. Windows voice and desktop actions need the Windows download.'}</small>
     </section>}
-    {['command', 'response'].includes(panel) && <section className="response-card" aria-label="Conversation"><header><span className="eyebrow">{error ? 'LET’S FIX THAT' : 'AT YOUR SERVICE'}</span><button aria-label="Back to companion" onClick={() => openPanel('none')}><X size={17} /></button></header>
-      <div className="response-content">{(error || message) && <p className={`response ${error ? 'error' : ''}`} role={error ? 'alert' : 'status'}>{error || message}</p>}
+    {['command', 'response'].includes(panel) && <section className="response-card" aria-label="Conversation"><header><span className="eyebrow">{error ? 'LET’S FIX THAT' : busy ? 'THINKING…' : voice.enabled ? 'LET’S TALK' : 'AT YOUR SERVICE'}</span><button aria-label="Back to companion" onClick={() => openPanel('none')}><X size={17} /></button></header>
+      <div className="response-content">{(busy || voice.phase === 'speaking' || voice.enabled) && <button className="outline-button" onClick={() => openPanel('command')}>Stop conversation</button>}{(error || message) && <p className={`response ${error ? 'error' : ''}`} role={error ? 'alert' : 'status'}>{error || message}</p>}
       {error && <button className="panel-link" onClick={() => openPanel('settings')}>Check microphone settings <ArrowRight size={14} /></button>}
       {confirmation && <div className="confirmation"><p>{confirmation.label}</p><button disabled={busy} onClick={() => submit('confirm')}>Confirm</button><button disabled={busy} onClick={() => submit('cancel')}>Cancel</button></div>}</div>
       <form className="command-form" onSubmit={e => { e.preventDefault(); submit(input); }}><input autoFocus aria-label="Your command" placeholder="Ask me something…" maxLength={5000} value={input} onChange={e => setInput(e.target.value)} /><button aria-label="Send command" disabled={busy || !input.trim()}><ArrowRight size={18} /></button></form>
@@ -241,6 +250,7 @@ function App() {
               }} onClick={() => update({
                 color: c.value
               })}>{settings.color === c.value && <Check size={17} />}</button>)}</div></section>
+        <AISettings settings={settings} update={update} onClear={async () => { await voice.stop(); await window.jarvis.clearConversation(); setMessage(''); setConfirmation(null); }} />
         <section className="setting-section"><h3>Find your voice.</h3><label className="field-label" htmlFor="voice">Installed voice</label><select id="voice" value={settings.voice} onChange={e => update({
               voice: e.target.value
             })}><option value="">System default</option>{voices.map(v => <option key={v.name} value={v.name}>{v.name}</option>)}</select><p>Free Windows voices. Quality depends on the voices installed on your PC; no paid voice service is used.</p><label className="range-label" htmlFor="volume">Volume <span>{settings.volume}%</span></label><input id="volume" type="range" min="0" max="100" value={settings.volume} onChange={e => update({
@@ -268,7 +278,7 @@ function App() {
         <section className="setting-section"><h3>Decide what’s allowed.</h3><p>Actions still ask for confirmation. Changing a permission cancels any pending action.</p>{[['allowApps', 'Open supported applications'], ['allowWeb', 'Open websites & web searches'], ['allowClipboard', 'Write to clipboard'], ['allowNotes', 'Save local notes']].map(([key, label]) => <Toggle key={key} label={label} value={settings[key]} disabled={!desktop} onChange={value => update({
               [key]: value
             })} />)}</section>
-        <section className="setting-section"><h3>Optional local intelligence.</h3><p>Basic commands need no AI model. For general questions, use an already-installed Ollama model on this PC. No subscription or API key; it uses your computer’s memory and processing power.</p><label htmlFor="local-model" className="field-label">Installed Ollama model name</label><input id="local-model" className="text-field" disabled={!desktop} value={model} onChange={e => setModel(e.target.value)} placeholder="Leave empty for commands only" maxLength={100} /><button disabled={!desktop} className="outline-button" onClick={() => update({
+        <section className="setting-section"><h3>Optional local intelligence.</h3><p>Basic commands need no AI model. Chat automatically uses an installed Ollama model. Set a specific model here or in Settings. No subscription or API key; it uses your computer’s memory and processing power.</p><label htmlFor="local-model" className="field-label">Installed Ollama model name</label><input id="local-model" className="text-field" disabled={!desktop} value={model} onChange={e => setModel(e.target.value)} placeholder="Empty = automatically choose an installed model" maxLength={100} /><button disabled={!desktop} className="outline-button" onClick={() => update({
               model: model.trim()
             })}>Save local model <Check size={14} /></button><small className="field-hint">Connects only to 127.0.0.1:11434. JARVIS never downloads models automatically.</small></section>
         <section className="setting-section"><h3>No hidden access.</h3><p>No microphone recording at startup. No remote monitoring. No arbitrary terminal commands. Your notes and preferences remain in your Windows user profile.</p><p>Voice commands are not speaker authentication. Turn listening off around untrusted audio.</p></section><button className="panel-link" onClick={() => openPanel('settings')}><Settings size={16} /> User settings <ArrowRight size={15} /></button>
@@ -284,6 +294,39 @@ function Toggle({
   disabled
 }) {
   return <label className="toggle-row"><span>{label}</span><input type="checkbox" role="switch" checked={Boolean(value)} disabled={disabled} onChange={e => onChange(e.target.checked)} /><span className="toggle-track" /></label>;
+}
+function AISettings({ settings, update, onClear }) {
+  const [connection, setConnection] = useState(null);
+  const [checking, setChecking] = useState(false);
+  const [notice, setNotice] = useState('');
+  async function check() {
+    setChecking(true); setNotice('');
+    try { setConnection(await window.jarvis.getAIStatus()); }
+    catch { setNotice('Could not check the local services. Try again.'); }
+    finally { setChecking(false); }
+  }
+  useEffect(() => { if (desktop) check(); }, []);
+  const models = connection?.chat?.models || [];
+  const neuralVoices = connection?.speech?.voices || [];
+  return <section className="setting-section ai-settings" aria-label="Conversation and voice">
+    <span className="section-label">Conversation & voice</span>
+    <p className="field-hint">Talk naturally, ask follow-up questions, or ask for a supported desktop task. Conversation memory stays in this session, not on disk.</p>
+    <label className="field-label" htmlFor="ai-model">Conversation model</label>
+    <select id="ai-model" disabled={!desktop} value={settings.model} onChange={e => update({ model: e.target.value })}>
+      <option value="">Auto · use an installed Ollama model</option>
+      {[...new Set([settings.model, ...models].filter(Boolean))].map(name => <option key={name}>{name}</option>)}
+    </select>
+    <label className="field-label" htmlFor="speech-engine">Voice quality</label>
+    <select id="speech-engine" disabled={!desktop} value={settings.speechEngine || 'auto'} onChange={e => update({ speechEngine: e.target.value })}>
+      <option value="auto">Auto · neural when available, otherwise Windows</option><option value="neural">Natural · local Kokoro</option><option value="windows">Built-in Windows voice</option>
+    </select>
+    {settings.speechEngine !== 'windows' && <><label className="field-label" htmlFor="neural-voice">Neural voice</label><select id="neural-voice" disabled={!desktop} value={settings.neuralVoice || 'af_heart'} onChange={e => update({ neuralVoice: e.target.value })}>
+      {[...new Set([settings.neuralVoice || 'af_heart', ...neuralVoices])].map(name => <option key={name}>{name}</option>)}
+    </select></>}
+    <div className="ai-actions"><button className="outline-button" disabled={!desktop || checking} onClick={check}>{checking ? 'Checking…' : 'Check connection'}</button><button className="outline-button" disabled={!desktop} onClick={async () => { try { await onClear(); setNotice('Conversation cleared.'); } catch { setNotice('Could not clear the conversation.'); } }}>New conversation</button></div>
+    <div className="field-hint" role="status">{!desktop ? 'Windows app required. Preview does not connect to local models.' : connection ? <><div>{connection.chat.available ? `AI ready · ${connection.chat.selectedModel || 'installed model'}` : connection.chat.error}</div><div>{connection.speech.available ? 'Neural voice ready · Kokoro' : 'Neural voice unavailable. Auto uses the built-in Windows voice.'}</div></> : 'Checking local AI and voice…'}{notice && <div>{notice}</div>}</div>
+    <details><summary>Free local setup</summary><p>Install Ollama and download a chat model, for example with <code>ollama pull qwen3:4b</code>. Start Kokoro-FastAPI on port 8880 for the natural voice. Then check the connection here. Downloads need disk space; speed and quality depend on your PC and model. JARVIS does not install services or send your conversations to a cloud provider.</p><p>Supported actions: approved apps, websites, searches, copying text, and notes. It cannot perform arbitrary tasks or control every application. Actions proposed by AI need your confirmation.</p></details>
+  </section>;
 }
 function MicTest() {
   const [active, setActive] = useState(false),

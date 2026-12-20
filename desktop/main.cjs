@@ -13,6 +13,11 @@ const {
   speechExecutablePath: getSpeechExecutablePath,
 } = require('./backend.cjs');
 
+const { createConversation } = require('./conversation.cjs');
+const { createNeuralSpeech } = require('./neural-speech.cjs');
+const conversation = createConversation();
+const neuralSpeech = createNeuralSpeech();
+
 const MAX_SPEECH_TEXT = 2_000;
 const MAX_SPEECH_JSON = 5_000;
 let mainWindow;
@@ -208,7 +213,9 @@ async function getStatus() {
 
 function saveSettings(partial) {
   return settingsWriteQueue.run(async () => {
-    settings = validateSettings(partial, settings);
+    const next = validateSettings(partial, settings);
+    if (next.model !== settings.model || next.preferredName !== settings.preferredName) conversation.clear();
+    settings = next;
     confirmations.invalidate();
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setAlwaysOnTop(settings.alwaysOnTop);
     const snapshot = { ...settings };
@@ -217,39 +224,23 @@ function saveSettings(partial) {
   });
 }
 
-function chatWithLocalModel(text) {
-  if (!settings.model) return Promise.resolve(null);
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 30_000);
-  return fetch('http://127.0.0.1:11434/api/chat', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      model: settings.model,
-      stream: false,
-      messages: [
-        { role: 'system', content: 'You are a concise desktop assistant. You have no tools or access to this computer. Never claim you opened apps, changed files, sent messages, or performed other actions. Give instructions or information only.' },
-        { role: 'user', content: text },
-      ],
-    }),
-    signal: controller.signal,
-  }).then(async (response) => {
-    if (!response.ok) throw new Error('Local model request failed.');
-    const data = await response.json();
-    return typeof data.message?.content === 'string' ? data.message.content.slice(0, 8_000) : null;
-  }).finally(() => clearTimeout(timer));
+async function getAIStatus() {
+  const [chat, speech] = await Promise.all([conversation.status(settings), neuralSpeech.status()]);
+  return { chat, speech };
 }
 
 function initializeEngine() {
   confirmations = createConfirmationManager();
-  engine = createCommandEngine({ saveNote, chat: chatWithLocalModel });
+  engine = createCommandEngine({ saveNote, chat: text => conversation.chat(text, { ...settings }) });
 }
 
 async function execute(text) {
+  conversation.recordOutcome('The previous proposed action was canceled by a new request.');
   confirmations.invalidate();
   const result = await engine.execute(text);
   if (!result.action) return result;
   const { type } = result.action;
+  if (type === 'saveNote' && !settings.allowNotes) return { message: 'Notes are disabled in settings.' };
   if (type === 'copy' && !settings.allowClipboard) return { message: 'Clipboard actions are disabled in settings.' };
   if (type === 'openApp' && !settings.allowApps) return { message: 'App launching is disabled in settings.' };
   if (type === 'openUrl' && !settings.allowWeb) return { message: 'Website actions are disabled in settings.' };
@@ -258,6 +249,11 @@ async function execute(text) {
 }
 
 async function runAction(action) {
+  if (action.type === 'saveNote') {
+    if (typeof action.text !== 'string' || !action.text.trim() || action.text.length > 4_000) throw new Error('Invalid note.');
+    await saveNote(action.text);
+    return 'Note saved on this computer.';
+  }
   if (action.type === 'copy') {
     if (!settings.allowClipboard || typeof action.text !== 'string' || action.text.length > 2_000) throw new Error('Clipboard policy changed.');
     clipboard.writeText(action.text);
@@ -290,6 +286,8 @@ function stopListening() {
 }
 
 function stopVoiceAndDrag() {
+  conversation.cancel();
+  confirmations?.invalidate();
   stopListening();
   stopSpeaking();
   endDrag();
@@ -355,6 +353,7 @@ function startListening() {
 }
 
 function stopSpeaking() {
+  neuralSpeech.cancel();
   if (speaking && !speaking.killed) speaking.kill();
   speaking = null;
 }
@@ -371,7 +370,15 @@ async function speak(request) {
     const payload = JSON.stringify({ type: 'speak', text: request.text, voice: checked.voice, rate: checked.rate, volume: checked.volume });
     if (payload.length > MAX_SPEECH_JSON) return { ok: false, message: 'Speech request is too large.' };
     stopSpeaking();
-    if (process.platform !== 'win32') return { ok: false, message: 'Offline speech synthesis is supported on Windows only.' };
+    if (!checked.volume) return { ok: true };
+    if (settings.speechEngine !== 'windows') {
+      try { return await neuralSpeech.synthesize({ text: request.text, voice: settings.neuralVoice, rate: checked.rate }); }
+      catch (error) {
+        if (error.name === 'AbortError') return { ok: true, canceled: true };
+        if (settings.speechEngine === 'neural') return { ok: false, message: error.message };
+      }
+    }
+    if (process.platform !== 'win32') return { ok: false, message: 'Start local Kokoro for neural speech, or use Windows for the built-in voice.' };
     const child = spawn(speechExecutablePath(), speechArgs('speak'), { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
     speaking = child;
     const result = await new Promise((resolve) => {
@@ -570,8 +577,23 @@ function registerIpc() {
   trustedHandler('jarvis:get-status', getStatus);
   trustedHandler('jarvis:save-settings', saveSettings);
   trustedHandler('jarvis:execute', execute);
-  trustedHandler('jarvis:confirm', (id) => confirmations.confirm(id, runAction));
-  trustedHandler('jarvis:cancel', (id) => confirmations.cancel(id));
+  trustedHandler('jarvis:confirm', async (id) => {
+    const result = await confirmations.confirm(id, runAction);
+    conversation.recordOutcome(result.message);
+    return result;
+  });
+  trustedHandler('jarvis:cancel', (id) => {
+    const result = confirmations.cancel(id);
+    conversation.recordOutcome(result.message);
+    return result;
+  });
+  trustedHandler('jarvis:ai-status', getAIStatus);
+  trustedHandler('jarvis:clear-conversation', () => {
+    conversation.clear(); confirmations.invalidate(); return { ok: true };
+  });
+  trustedHandler('jarvis:cancel-reply', () => {
+    conversation.cancel(); confirmations.invalidate(); return { ok: true };
+  });
   trustedHandler('jarvis:start-listening', startListening);
   trustedHandler('jarvis:stop-listening', () => { stopListening(); return { ok: true }; });
   trustedHandler('jarvis:speak', speak);
