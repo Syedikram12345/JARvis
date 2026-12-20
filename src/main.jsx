@@ -52,12 +52,14 @@ function App() {
   const menuRef = useRef(null);
   const jellyRef = useRef(null);
   const initialized = useRef(false);
+  const previousPanel = useRef('none');
   const voice = useVoice({ desktop, settings, onText: text => submit(text), onError: setError });
   const [browserVoices, setBrowserVoices] = useState([]);
   useEffect(() => { if (panelBody.current) panelBody.current.scrollTop = 0; }, [panel]);
   useEffect(() => {
     if (desktop) window.jarvis.setPanel(panel).catch(e => setError(e.message));
-    if (panel === 'none') jellyRef.current?.focus({ preventScroll: true });
+    if (panel === 'none' && previousPanel.current !== 'none') jellyRef.current?.focus({ preventScroll: true });
+    previousPanel.current = panel;
   }, [panel]);
   useEffect(() => {
     if (menu) menuRef.current?.querySelector('button')?.focus();

@@ -324,6 +324,7 @@ test('desktop is transparent and tray listening enables the renderer', async ({ 
   await expect(page.locator('html')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
   await expect(page.locator('body')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
   await expect(page.locator('.preview-header')).toHaveCount(0);
+  await expect(page.locator('.jelly-button')).not.toBeFocused();
   await page.screenshot({ path: '.hoplite/artifacts/jelly-native-renderer.png', omitBackground: true });
   await page.evaluate(() => window.navigateListener('listen'));
   await expect(page.locator('[role=status]')).toContainText('I’m listening');
