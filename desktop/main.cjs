@@ -1,0 +1,516 @@
+'use strict';
+
+const { app, BrowserWindow, clipboard, ipcMain, Menu, nativeImage, Tray, globalShortcut, shell } = require('electron');
+const { spawn } = require('node:child_process');
+const { lookup } = require('node:dns/promises');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const zlib = require('node:zlib');
+const { createCommandEngine, createConfirmationManager, buildAppCommand, isAllowedHttpsUrl, isPublicAddress } = require('./commands.cjs');
+const {
+  DEFAULT_SETTINGS, validateSettings, speechArgs, makeSpeechEvent, createSerialQueue,
+  isExpectedFileUrl, isTrustedAudioPermission, speechExecutablePath: getSpeechExecutablePath,
+} = require('./backend.cjs');
+
+const MAX_SPEECH_TEXT = 2_000;
+const MAX_SPEECH_JSON = 5_000;
+let mainWindow;
+let tray;
+let settings = { ...DEFAULT_SETTINGS };
+const settingsWriteQueue = createSerialQueue();
+let devOrigin = null;
+let confirmations;
+let engine;
+let listener;
+let speaking;
+
+function encodePng() {
+  const width = 16;
+  const height = 16;
+  const rows = [];
+  for (let y = 0; y < height; y += 1) {
+    const row = Buffer.alloc(1 + width * 4);
+    for (let x = 0; x < width; x += 1) {
+      const dx = (x - 7.5) / 6.2;
+      const dy = (y - 8) / 6.4;
+      if (dx * dx + dy * dy < 1 && y > 2) {
+        const index = 1 + x * 4;
+        row[index] = 156; row[index + 1] = 146; row[index + 2] = 255; row[index + 3] = 255;
+      }
+    }
+    rows.push(row);
+  }
+  const crcTable = Array.from({ length: 256 }, (_, n) => {
+    let c = n;
+    for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    return c >>> 0;
+  });
+  const chunk = (type, data) => {
+    const name = Buffer.from(type);
+    const body = Buffer.concat([name, data]);
+    let crc = 0xffffffff;
+    for (const byte of body) crc = crcTable[(crc ^ byte) & 0xff] ^ (crc >>> 8);
+    const header = Buffer.alloc(4); header.writeUInt32BE(data.length);
+    const checksum = Buffer.alloc(4); checksum.writeUInt32BE((crc ^ 0xffffffff) >>> 0);
+    return Buffer.concat([header, body, checksum]);
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0); header.writeUInt32BE(height, 4);
+  header[8] = 8; header[9] = 6;
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    chunk('IHDR', header),
+    chunk('IDAT', zlib.deflateSync(Buffer.concat(rows))),
+    chunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+function getDevOrigin() {
+  const raw = process.env.JARVIS_DEV_URL;
+  if (!raw) return null;
+  let parsed;
+  try { parsed = new URL(raw); } catch { throw new Error('JARVIS_DEV_URL must be a local HTTP URL.'); }
+  if (parsed.protocol !== 'http:' || !['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname) || parsed.username || parsed.password) {
+    throw new Error('JARVIS_DEV_URL must be a local HTTP URL.');
+  }
+  return parsed.origin;
+}
+
+function isTrustedSender(event) {
+  if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== mainWindow.webContents.mainFrame) return false;
+  try {
+    return isTrustedUrl(event.senderFrame.url);
+  } catch {
+    return false;
+  }
+}
+
+function isTrustedUrl(target) {
+  const url = new URL(target);
+  if (devOrigin) return url.origin === devOrigin;
+  return isExpectedFileUrl(url.href, path.join(app.getAppPath(), 'dist', 'index.html'));
+}
+
+function trustedHandler(channel, handler) {
+  ipcMain.handle(channel, async (event, ...args) => {
+    if (!isTrustedSender(event)) throw new Error('Untrusted application frame.');
+    return handler(...args);
+  });
+}
+
+function emitSpeech(event) {
+  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents && !mainWindow.webContents.isDestroyed()) {
+    mainWindow.webContents.send('jarvis:speech-event', event);
+  }
+}
+
+function atomicWrite(filePath, contents) {
+  const temporary = `${filePath}.${process.pid}.tmp`;
+  return fs.writeFile(temporary, contents, { mode: 0o600 }).then(() => fs.rename(temporary, filePath));
+}
+
+async function loadSettings() {
+  try {
+    const stored = JSON.parse(await fs.readFile(path.join(app.getPath('userData'), 'settings.json'), 'utf8'));
+    settings = validateSettings(stored);
+  } catch {
+    settings = { ...DEFAULT_SETTINGS };
+  }
+}
+
+async function persistSettings(snapshot = settings) {
+  await atomicWrite(path.join(app.getPath('userData'), 'settings.json'), JSON.stringify(snapshot));
+}
+
+async function saveNote(content) {
+  if (!settings.allowNotes) throw new Error('Note saving is disabled in settings.');
+  const filePath = path.join(app.getPath('userData'), 'notes.txt');
+  await fs.appendFile(filePath, `${new Date().toISOString()}  ${content.replace(/[\r\n]+/g, ' ')}\n`, { mode: 0o600 });
+}
+
+function speechExecutablePath() {
+  return getSpeechExecutablePath({ isPackaged: app.isPackaged, resourcesPath: process.resourcesPath, desktopPath: __dirname });
+}
+
+function runSpeech(operation, extra = [], input = '', timeoutMs = 8_000) {
+  if (process.platform !== 'win32') return Promise.reject(new Error('Windows offline speech is available on Windows only.'));
+  return new Promise((resolve, reject) => {
+    const child = spawn(speechExecutablePath(), speechArgs(operation, extra), { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+    const finish = (error, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (error) reject(error); else resolve(value);
+    };
+    const timer = setTimeout(() => { child.kill(); finish(new Error('Windows speech service timed out.')); }, timeoutMs);
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (chunk) => { stdout = (stdout + chunk).slice(-32_000); });
+    child.stderr.on('data', (chunk) => { stderr = (stderr + chunk).slice(-4_000); });
+    child.on('error', () => finish(new Error('The bundled Windows speech helper is unavailable. Run npm run build:speech, then restart the desktop app.')));
+    child.on('close', (code) => {
+      if (code !== 0) return finish(new Error(stderr.trim() || 'Windows speech service failed.'));
+      try { finish(null, JSON.parse(stdout.trim())); } catch { finish(new Error('Windows speech service returned an invalid response.')); }
+    });
+    if (input.length > MAX_SPEECH_JSON) {
+      child.kill(); finish(new Error('Speech request is too large.'));
+    } else child.stdin.end(input, 'utf8');
+  });
+}
+
+async function getStatus() {
+  let recognition = { ok: false, message: 'Offline speech recognition is available on Windows only.' };
+  let voices = [];
+  if (process.platform === 'win32') {
+    try { recognition = await runSpeech('listen', ['--check']); }
+    catch (error) { recognition = { ok: false, message: error.message }; }
+    try {
+      const response = await runSpeech('voices');
+      voices = Array.isArray(response.voices) ? response.voices.filter((voice) => voice && typeof voice.name === 'string' && typeof voice.language === 'string') : [];
+    } catch {
+      voices = [];
+    }
+  }
+  return {
+    desktop: true,
+    platform: process.platform,
+    settings: { ...settings },
+    voices,
+    speechAvailable: Boolean(recognition.ok),
+    ...(!recognition.ok ? { speechError: typeof recognition.message === 'string' ? recognition.message : 'Windows speech recognition is unavailable.' } : {}),
+  };
+}
+
+function saveSettings(partial) {
+  return settingsWriteQueue.run(async () => {
+    settings = validateSettings(partial, settings);
+    confirmations.invalidate();
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setAlwaysOnTop(settings.alwaysOnTop);
+    const snapshot = { ...settings };
+    await persistSettings(snapshot);
+    return getStatus();
+  });
+}
+
+function chatWithLocalModel(text) {
+  if (!settings.model) return Promise.resolve(null);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 30_000);
+  return fetch('http://127.0.0.1:11434/api/chat', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      model: settings.model,
+      stream: false,
+      messages: [
+        { role: 'system', content: 'You are a concise desktop assistant. You have no tools or access to this computer. Never claim you opened apps, changed files, sent messages, or performed other actions. Give instructions or information only.' },
+        { role: 'user', content: text },
+      ],
+    }),
+    signal: controller.signal,
+  }).then(async (response) => {
+    if (!response.ok) throw new Error('Local model request failed.');
+    const data = await response.json();
+    return typeof data.message?.content === 'string' ? data.message.content.slice(0, 8_000) : null;
+  }).finally(() => clearTimeout(timer));
+}
+
+function initializeEngine() {
+  confirmations = createConfirmationManager();
+  engine = createCommandEngine({ saveNote, chat: chatWithLocalModel });
+}
+
+async function execute(text) {
+  confirmations.invalidate();
+  const result = await engine.execute(text);
+  if (!result.action) return result;
+  const { type } = result.action;
+  if (type === 'copy' && !settings.allowClipboard) return { message: 'Clipboard actions are disabled in settings.' };
+  if (type === 'openApp' && !settings.allowApps) return { message: 'App launching is disabled in settings.' };
+  if (type === 'openUrl' && !settings.allowWeb) return { message: 'Website actions are disabled in settings.' };
+  const confirmation = confirmations.offer(result.action, result.action.label);
+  return { message: result.message, confirmation };
+}
+
+async function runAction(action) {
+  if (action.type === 'copy') {
+    if (!settings.allowClipboard || typeof action.text !== 'string' || action.text.length > 2_000) throw new Error('Clipboard policy changed.');
+    clipboard.writeText(action.text);
+    return 'Copied to the clipboard.';
+  }
+  if (action.type === 'openUrl') {
+    if (!settings.allowWeb || !isAllowedHttpsUrl(action.url)) throw new Error('Website policy changed.');
+    const addresses = await lookup(new URL(action.url).hostname, { all: true, verbatim: true });
+    if (!addresses.length || addresses.some(({ address }) => !isPublicAddress(address))) throw new Error('That website resolves to a non-public address.');
+    await shell.openExternal(action.url);
+    return 'Opened the website.';
+  }
+  if (action.type === 'openApp') {
+    if (!settings.allowApps) throw new Error('App policy changed.');
+    const command = buildAppCommand(process.platform, action.app);
+    spawn(command.file, command.args, { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+    return 'Opened the approved app.';
+  }
+  throw new Error('Unsupported action.');
+}
+
+function stopListening() {
+  const processToStop = listener;
+  listener = null;
+  if (processToStop) {
+    processToStop.jarvisStopping = true;
+    if (!processToStop.killed) processToStop.kill();
+  }
+  emitSpeech({ type: 'stopped' });
+}
+
+function startListening() {
+  if (process.platform !== 'win32') return Promise.reject(new Error('Offline microphone listening is supported on Windows only.'));
+  if (listener && listener.exitCode === null) return Promise.resolve({ ok: true });
+  return new Promise((resolve, reject) => {
+    let receivedReady = false;
+    let rejected = false;
+    let buffer = '';
+    const child = spawn(speechExecutablePath(), speechArgs('listen'), { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    child.jarvisStopping = false;
+    listener = child;
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    let stderr = '';
+    const startupTimer = setTimeout(() => {
+      if (!receivedReady && !rejected) {
+        rejected = true;
+        reject(new Error(stderr.trim() || 'No response from Windows speech recognition. Check your microphone and Windows speech settings.'));
+      }
+    }, 12_000);
+    child.stdout.on('data', (chunk) => {
+      buffer = (buffer + chunk).slice(-32_000);
+      let lineEnd;
+      while ((lineEnd = buffer.indexOf('\n')) >= 0) {
+        const line = buffer.slice(0, lineEnd).trim();
+        buffer = buffer.slice(lineEnd + 1);
+        const event = makeSpeechEvent(line);
+        if (!event) continue;
+        if (event.type === 'ready') {
+          receivedReady = true;
+          clearTimeout(startupTimer);
+          if (!rejected) resolve({ ok: true });
+        } else if (event.type === 'error' && !receivedReady && !rejected) {
+          rejected = true;
+          clearTimeout(startupTimer);
+          reject(new Error(event.message));
+        }
+        emitSpeech(event);
+      }
+    });
+    child.stderr.on('data', (chunk) => { stderr = (stderr + chunk).slice(-4_000); });
+    child.on('error', () => {
+      clearTimeout(startupTimer);
+      listener = null;
+      if (!rejected) { rejected = true; reject(new Error('The bundled Windows speech helper is unavailable. Run npm run build:speech, then restart the desktop app.')); }
+      else emitSpeech({ type: 'error', message: 'The bundled Windows speech helper is unavailable.' });
+    });
+    child.on('close', (code) => {
+      clearTimeout(startupTimer);
+      if (listener === child) listener = null;
+      if (child.jarvisStopping) return;
+      if (!receivedReady && !rejected) {
+        rejected = true;
+        reject(new Error(stderr.trim() || `Speech recognition stopped before starting (exit ${code}). Check microphone access and installed Windows speech languages.`));
+      }
+      if (receivedReady) emitSpeech({ type: 'stopped' });
+    });
+  });
+}
+
+function stopSpeaking() {
+  if (speaking && !speaking.killed) speaking.kill();
+  speaking = null;
+}
+
+async function speak(request) {
+  if (!request || typeof request !== 'object' || typeof request.text !== 'string' || !request.text.trim() || request.text.length > MAX_SPEECH_TEXT) {
+    return { ok: false, message: 'Speech text must contain 1–2,000 characters.' };
+  }
+  const voice = request.voice === undefined ? settings.voice : request.voice;
+  const rate = request.rate === undefined ? settings.rate : request.rate;
+  const volume = request.volume === undefined ? settings.volume : request.volume;
+  try {
+    const checked = validateSettings({ voice, rate, volume }, settings);
+    const payload = JSON.stringify({ type: 'speak', text: request.text, voice: checked.voice, rate: checked.rate, volume: checked.volume });
+    if (payload.length > MAX_SPEECH_JSON) return { ok: false, message: 'Speech request is too large.' };
+    stopSpeaking();
+    if (process.platform !== 'win32') return { ok: false, message: 'Offline speech synthesis is supported on Windows only.' };
+    const child = spawn(speechExecutablePath(), speechArgs('speak'), { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    speaking = child;
+    const result = await new Promise((resolve) => {
+      let stdout = '';
+      let stderr = '';
+      let settled = false;
+      const done = (value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(value);
+      };
+      const timer = setTimeout(() => { child.kill(); done({ ok: false, message: 'Speech synthesis timed out.' }); }, 20_000);
+      child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
+      child.stdout.on('data', (chunk) => { stdout = (stdout + chunk).slice(-16_000); });
+      child.stderr.on('data', (chunk) => { stderr = (stderr + chunk).slice(-4_000); });
+      child.on('error', () => done({ ok: false, message: 'The bundled Windows speech helper is unavailable. Run npm run build:speech, then restart the desktop app.' }));
+      child.on('close', (code) => {
+        try {
+          const response = JSON.parse(stdout.trim());
+          done(response && typeof response.ok === 'boolean' ? response : { ok: false, message: 'Windows speech service returned an invalid response.' });
+        } catch {
+          done({ ok: false, message: stderr.trim() || (code === 0 ? 'Windows speech service returned an invalid response.' : 'Speech synthesis stopped.') });
+        }
+      });
+      child.stdin.end(`${payload}\n`, 'utf8');
+    });
+    if (speaking === child) speaking = null;
+    return result;
+  } catch (error) {
+    return { ok: false, message: error.message };
+  }
+}
+
+function navigate(panel) {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (!['none', 'settings', 'admin', 'listen', 'hide'].includes(panel)) throw new Error('Unknown panel.');
+  resizePanel(panel);
+  mainWindow.webContents.send('jarvis:navigate', panel);
+}
+
+function resizePanel(panel) {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (!['none', 'settings', 'admin', 'listen', 'hide'].includes(panel)) throw new Error('Unknown panel.');
+  const expanded = panel === 'settings' || panel === 'admin';
+  mainWindow.setSize(expanded ? 470 : 330, expanded ? 680 : 400);
+}
+
+function showWindow(panel = 'none') {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  mainWindow.show();
+  mainWindow.focus();
+  navigate(panel);
+}
+
+function createWindow() {
+  mainWindow = new BrowserWindow({
+    width: 330,
+    height: 400,
+    minWidth: 330,
+    minHeight: 400,
+    maxWidth: 470,
+    maxHeight: 680,
+    frame: false,
+    transparent: true,
+    resizable: false,
+    alwaysOnTop: settings.alwaysOnTop,
+    skipTaskbar: true,
+    show: false,
+    backgroundColor: '#00000000',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      webSecurity: true,
+    },
+  });
+  const permissionSession = mainWindow.webContents.session;
+  permissionSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
+    let trustedSender = false;
+    try {
+      trustedSender = webContents === mainWindow.webContents && isTrustedUrl(details.requestingUrl);
+    } catch {}
+    callback(isTrustedAudioPermission({
+      permission,
+      mainFrame: details.isMainFrame,
+      trustedSender,
+      requestingUrl: details.requestingUrl,
+      mediaTypes: details.mediaTypes,
+    }));
+  });
+  permissionSession.setPermissionCheckHandler((webContents, permission, requestingOrigin, details) => {
+    let trustedSender = false;
+    try {
+      trustedSender = webContents === mainWindow.webContents && isTrustedUrl(details.requestingUrl);
+    } catch {}
+    return isTrustedAudioPermission({
+      permission,
+      mainFrame: details.isMainFrame,
+      trustedSender,
+      requestingUrl: details.requestingUrl,
+      mediaType: details.mediaType,
+    });
+  });
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  mainWindow.webContents.on('will-navigate', (event, target) => {
+    try {
+      if (!isTrustedUrl(target)) event.preventDefault();
+    } catch { event.preventDefault(); }
+  });
+  mainWindow.once('ready-to-show', () => mainWindow && showWindow('none'));
+  if (process.env.JARVIS_DEV_URL) mainWindow.loadURL(process.env.JARVIS_DEV_URL);
+  else mainWindow.loadFile(path.join(app.getAppPath(), 'dist', 'index.html'));
+  mainWindow.on('closed', () => { mainWindow = null; });
+}
+
+function createTray() {
+  tray = new Tray(nativeImage.createFromBuffer(encodePng()));
+  tray.setToolTip('JARVIS');
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: 'Show', click: () => showWindow('none') },
+    { label: 'Listen', click: () => showWindow('listen') },
+    { label: 'Settings', click: () => showWindow('settings') },
+    { label: 'Admin', click: () => showWindow('admin') },
+    { type: 'separator' },
+    { label: 'Quit', click: () => app.quit() },
+  ]));
+  tray.on('click', () => showWindow('none'));
+}
+
+function registerIpc() {
+  trustedHandler('jarvis:get-status', getStatus);
+  trustedHandler('jarvis:save-settings', saveSettings);
+  trustedHandler('jarvis:execute', execute);
+  trustedHandler('jarvis:confirm', (id) => confirmations.confirm(id, runAction));
+  trustedHandler('jarvis:cancel', (id) => confirmations.cancel(id));
+  trustedHandler('jarvis:start-listening', startListening);
+  trustedHandler('jarvis:stop-listening', () => { stopListening(); return { ok: true }; });
+  trustedHandler('jarvis:speak', speak);
+  trustedHandler('jarvis:stop-speaking', () => { stopSpeaking(); return { ok: true }; });
+  trustedHandler('jarvis:set-panel', resizePanel);
+  trustedHandler('jarvis:hide', () => { if (mainWindow) mainWindow.hide(); return { ok: true }; });
+  trustedHandler('jarvis:quit', () => { app.quit(); return { ok: true }; });
+}
+
+app.whenReady().then(async () => {
+  devOrigin = getDevOrigin();
+  await loadSettings();
+  initializeEngine();
+  createWindow();
+  createTray();
+  registerIpc();
+  globalShortcut.register('Control+Shift+J', () => {
+    if (!mainWindow) return;
+    if (mainWindow.isVisible()) mainWindow.hide(); else showWindow('none');
+  });
+}).catch((error) => {
+  console.error(error.message);
+  app.quit();
+});
+
+app.on('before-quit', () => {
+  stopListening();
+  stopSpeaking();
+  globalShortcut.unregisterAll();
+  if (tray) tray.destroy();
+});
+
+app.on('window-all-closed', () => {});

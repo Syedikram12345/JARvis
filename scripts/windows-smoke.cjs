@@ -1,0 +1,71 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
+const { execFileSync } = require('node:child_process');
+const { _electron: electron } = require('@playwright/test');
+
+async function main() {
+  if (process.platform !== 'win32') {
+    console.log('Windows native smoke requires Windows; not executed on this platform.');
+    return;
+  }
+  const packaged = process.env.JARVIS_EXECUTABLE;
+  const helper = packaged
+    ? path.join(path.dirname(packaged), 'resources', 'app.asar.unpacked', 'desktop', 'generated', 'JarvisSpeech.exe')
+    : path.resolve(__dirname, '../desktop/generated/JarvisSpeech.exe');
+  for (const args of [['--listen', '--check'], ['--voices']]) {
+    const result = JSON.parse(execFileSync(helper, args, { encoding: 'utf8', timeout: 15000 }).replace(/^\uFEFF/, '').trim());
+    assert.equal(typeof result.ok, 'boolean');
+    if (!result.ok) assert.equal(typeof result.message, 'string');
+    if (args[0] === '--voices' && result.ok) assert.ok(Array.isArray(result.voices));
+  }
+  const userData = await fs.mkdtemp(path.join(os.tmpdir(), 'jarvis-smoke-'));
+  let app;
+  try {
+    app = await electron.launch({
+      ...(packaged ? { executablePath: path.resolve(packaged) } : {}),
+      args: [...(packaged ? [] : [path.resolve(__dirname, '..')]), `--user-data-dir=${userData}`],
+      timeout: 60000,
+    });
+    const page = await app.firstWindow();
+    await page.waitForFunction(() => Boolean(window.jarvis));
+    const status = await page.evaluate(() => window.jarvis.getStatus());
+    assert.equal(status.desktop, true);
+    assert.equal(status.platform, 'win32');
+    assert.equal(typeof status.speechAvailable, 'boolean');
+    assert.ok(Array.isArray(status.voices));
+    assert.equal((await page.evaluate(() => window.jarvis.execute('What time is it?'))).confirmation, undefined);
+    await page.evaluate(() => window.jarvis.saveSettings({ allowApps: false, color: '#7bd9b1' }));
+    const denied = await page.evaluate(() => window.jarvis.execute('Open calculator'));
+    assert.equal(denied.confirmation, undefined);
+    await page.evaluate(() => window.jarvis.saveSettings({ allowApps: true }));
+    const offered = await page.evaluate(() => window.jarvis.execute('Open calculator'));
+    assert.ok(offered.confirmation.id);
+    await page.evaluate(id => window.jarvis.cancel(id), offered.confirmation.id);
+    const echoedNavigation = await page.evaluate(async () => {
+      const events = [];
+      const unsubscribe = window.jarvis.onNavigate(event => events.push(event));
+      await window.jarvis.setPanel('settings');
+      await window.jarvis.getStatus();
+      unsubscribe();
+      return events;
+    });
+    assert.deepEqual(echoedNavigation, [], 'Renderer panel changes must not echo into the navigation listener');
+    const windowState = await app.evaluate(({ BrowserWindow }) => {
+      const win = BrowserWindow.getAllWindows()[0];
+      return { alwaysOnTop: win.isAlwaysOnTop(), visible: win.isVisible(), size: win.getSize() };
+    });
+    assert.equal(windowState.alwaysOnTop, true);
+    assert.equal(windowState.visible, true);
+    assert.ok(windowState.size[0] >= 400);
+    console.log('Windows Electron smoke passed: bridge, speech probe, local settings, policies, cancellation, and floating window.');
+    console.log('Physical microphone and audible voice were not tested.');
+  } finally {
+    await app?.close();
+    await fs.rm(userData, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+  }
+}
+main().catch(error => { console.error(error); process.exitCode = 1; });

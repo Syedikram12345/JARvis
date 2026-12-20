@@ -1,0 +1,36 @@
+name: Build Windows companion
+on:
+  workflow_dispatch:
+  push:
+    branches: ["**"]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npx playwright install chromium
+      - run: npm run test:ui
+      - run: npm run build
+      - run: npm run build:speech
+      - run: node scripts/windows-smoke.cjs
+      - run: npm run dist:win -- --publish never
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - name: Smoke test packaged Windows companion
+        run: node scripts/windows-smoke.cjs
+        env:
+          JARVIS_EXECUTABLE: release/win-unpacked/JARVIS.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: JARVIS-Windows-x64
+          path: release/*.exe
+          if-no-files-found: error

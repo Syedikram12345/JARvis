@@ -1,0 +1,27 @@
+'use strict';
+
+const { contextBridge, ipcRenderer } = require('electron');
+
+function subscribe(channel, callback) {
+  if (typeof callback !== 'function') throw new TypeError('A callback is required.');
+  const listener = (_event, value) => callback(value);
+  ipcRenderer.on(channel, listener);
+  return () => ipcRenderer.removeListener(channel, listener);
+}
+
+contextBridge.exposeInMainWorld('jarvis', Object.freeze({
+  getStatus: () => ipcRenderer.invoke('jarvis:get-status'),
+  saveSettings: (settings) => ipcRenderer.invoke('jarvis:save-settings', settings),
+  execute: (text) => ipcRenderer.invoke('jarvis:execute', text),
+  confirm: (id) => ipcRenderer.invoke('jarvis:confirm', id),
+  cancel: (id) => ipcRenderer.invoke('jarvis:cancel', id),
+  startListening: () => ipcRenderer.invoke('jarvis:start-listening'),
+  stopListening: () => ipcRenderer.invoke('jarvis:stop-listening'),
+  onSpeech: (callback) => subscribe('jarvis:speech-event', callback),
+  speak: (request) => ipcRenderer.invoke('jarvis:speak', request),
+  stopSpeaking: () => ipcRenderer.invoke('jarvis:stop-speaking'),
+  setPanel: (panel) => ipcRenderer.invoke('jarvis:set-panel', panel),
+  onNavigate: (callback) => subscribe('jarvis:navigate', callback),
+  hide: () => ipcRenderer.invoke('jarvis:hide'),
+  quit: () => ipcRenderer.invoke('jarvis:quit'),
+}));
