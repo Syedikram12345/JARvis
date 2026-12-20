@@ -39,6 +39,8 @@ If no recognizer is installed, the program shows a setup error instead of preten
 
 The browser preview is different: it cannot access Windows speech APIs or operate your PC. It uses the browser’s speech-recognition service where supported; that service may require internet or be disabled. Embedded previews may also block microphone permission. Open the preview in its own browser tab or use the Windows companion. The microphone meter can distinguish blocked/no audio input from a failing browser speech service.
 
+The Windows app plays a short system sound when its window first opens (subject to Windows sound/volume settings). This does not turn on the microphone. “Hey Jarvis” is a greeting once listening is enabled, not an always-on background wake word.
+
 ## Settings
 
 **User settings:** jelly color, installed voice, speaking pace, volume, always-on-top preference, microphone diagnostics, and setup help. Preferences persist on this computer. Appearance preferences also work in the browser preview.
@@ -70,12 +72,12 @@ Opening an app/site or changing the clipboard requires short-lived, single-use a
 
 ## Optional local AI
 
-Basic commands work without a model. For contextual conversation:
+Basic commands and greetings such as “Hi, Jarvis” work without a model. General AI answers still need Ollama running with an installed model; the app reports connection, missing-model, and timeout problems separately. For contextual conversation:
 
 1. Install [Ollama for Windows](https://ollama.com/download/windows) and start it.
 2. Install a model your PC can run, for example `ollama pull qwen3:4b`. This initial download requires internet and disk space; performance depends on your RAM and CPU/GPU.
 3. In JARVIS **User settings → Conversation model**, select **Check connection**, then select the installed model. Automatic selection uses the first installed model.
-4. Click the jelly to talk, or use the command box. Ask a question, then a follow-up such as “make that shorter.” **New conversation** clears the session memory; changing the model or name also resets it. Escape cancels a pending reply.
+4. Click the jelly once to start listening. Voice replies stay on the jelly; chat does not pop open. Say “Jarvis, open chat” or choose **Open chat** from the right-click menu when you want text. You can approve a proposed action by saying “confirm” or reject it with “cancel.” Ask a question, then a follow-up such as “make that shorter.” **New conversation** clears the session memory; changing the model or name also resets it. Escape cancels a pending reply.
 
 JARVIS connects only to `http://127.0.0.1:11434`. Recent conversation stays in memory, not on disk, and is bounded rather than permanent memory. It does not install services or download models for you. Model licenses and hardware requirements differ; you use your own RAM, compute, and electricity rather than a paid API. Quality depends on the selected model and is not guaranteed to match ChatGPT. Local cold starts can exceed the reply timeout; warm the model in Ollama and retry if necessary.
 

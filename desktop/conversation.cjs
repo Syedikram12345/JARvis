@@ -10,7 +10,7 @@ const OLLAMA_BASE = 'http://127.0.0.1:11434';
 const MAX_HISTORY_TURNS = 12;
 const MAX_HISTORY_CHARS = 12000;
 const MAX_RESPONSE_CHARS = 128 * 1024;
-const REQUEST_TIMEOUT_MS = 30000;
+const REQUEST_TIMEOUT_MS = 90000;
 const ACTION_LIMITS = { note: MAX_NOTE_LENGTH, copy: MAX_COPY_LENGTH };
 const APP_NAMES = new Set(['calculator', 'text editor', 'browser']);
 
@@ -139,8 +139,20 @@ function createConversation({
       const operation = (async () => {
         const response = await fetchImpl(`${OLLAMA_BASE}${path}`, { ...options, signal: controller.signal, redirect: 'error' });
         if (!response?.ok) {
-          if (response?.status === 404) throw new Error('Ollama is unavailable at 127.0.0.1:11434. Start the local Ollama service and try again.');
-          throw new Error(`The local model service returned HTTP ${response?.status || 'error'}.`);
+          let detail = '';
+          try {
+            const payload = await readBoundedJson(response);
+            if (typeof payload?.error === 'string') detail = payload.error.trim().slice(0, 500);
+          } catch {
+            // Keep the HTTP status useful even when the service sends a non-JSON error body.
+          }
+          if (response?.status === 404 && /model .+ not found/i.test(detail)) {
+            throw new Error('The selected local model is not installed. Choose an installed model in settings.');
+          }
+          if (response?.status === 404) {
+            throw new Error('Ollama responded, but the requested API endpoint was not found. Check the local Ollama version and try again.');
+          }
+          throw new Error(`The local model service returned HTTP ${response?.status || 'error'}${detail ? `: ${detail}` : '.'}`);
         }
         return readBoundedJson(response);
       })();

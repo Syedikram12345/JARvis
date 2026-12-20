@@ -65,6 +65,18 @@ test('returns clear service and missing-model errors from status and chat', asyn
   assert.match(selectedStatus.error, /not installed/);
 });
 
+test('distinguishes a missing model from an unavailable local service', async () => {
+  const missing = createConversation({
+    fetchImpl: async () => new Response(JSON.stringify({ error: "model 'missing:latest' not found, try pulling it first" }), { status: 404 }),
+  });
+  await assert.rejects(missing.chat('Hi', { model: 'missing:latest' }), /selected local model is not installed.*settings/);
+
+  const serviceError = createConversation({
+    fetchImpl: async () => new Response(JSON.stringify({ error: 'model loading failed' }), { status: 503 }),
+  });
+  await assert.rejects(serviceError.chat('Hi', { model: 'installed' }), /HTTP 503: model loading failed/);
+});
+
 test('returns only validated bounded actions and records the real confirmation outcome', async () => {
   const responses = [
     { message: 'I can open that site.', action: { type: 'openUrl', url: 'https://example.com/path' } },

@@ -92,6 +92,9 @@ test('permission denial gives actionable microphone help', async ({
     name: 'Start listening',
     exact: true
   }).click();
+  await expect(page.locator('.jelly-button')).toHaveAttribute('title', /Microphone permission is blocked/);
+  await expect(page.getByRole('region', { name: 'Conversation', exact: true })).toHaveCount(0);
+  await page.keyboard.press('Control+Shift+t');
   await expect(page.getByRole('alert')).toContainText('Microphone permission is blocked');
   await page.getByRole('button', {
     name: 'Check microphone settings'
@@ -165,7 +168,8 @@ test('voice recognizes a command and stops on spoken instruction', async ({
       transcript: 'What time is it?'
     }]]
   }));
-  await expect(page.locator('.response')).toBeVisible();
+  await expect(page.locator('.response')).toHaveCount(0);
+  await expect(page.locator('.jelly-button')).toBeVisible();
   await page.waitForTimeout(400);
   await page.evaluate(() => window.recognition.onresult({
     results: [[{
@@ -261,36 +265,29 @@ async function desktopMock(page, initial = defaults, installerNameProvided = fal
     };
   }, { initial, installerNameProvided });
 }
-test('local desktop voice uses native bridge and confirms side effects explicitly', async ({
-  page
-}) => {
-  await desktopMock(page);
+test('voice replies and approvals stay on the jelly until chat is requested', async ({ page }, testInfo) => {
+  await desktopMock(page, { ...defaults, volume: 80 });
+  await page.setViewportSize({ width: 420, height: 620 });
   await page.goto('/');
-  await page.getByRole('button', {
-    name: 'Start listening',
-    exact: true
-  }).click();
+  await page.getByRole('button', { name: 'Start listening', exact: true }).click();
   await expect(page.locator('[role=status]')).toContainText('I’m listening');
-  await page.evaluate(() => window.speechListener({
-    type: 'text',
-    text: 'Open calculator'
-  }));
-  await expect(page.locator('.confirmation')).toBeVisible();
+  await page.evaluate(() => window.speechListener({ type: 'text', text: 'Open calculator' }));
+  await expect.poll(() => page.evaluate(() => window.calls.filter(c => c[0] === 'speak').length)).toBe(1);
+  await expect(page.locator('.confirmation')).toHaveCount(0);
+  await expect(page.locator('.jelly-button')).toBeVisible();
   expect(await page.evaluate(() => window.calls.some(c => c[0] === 'confirm'))).toBe(false);
-  await page.getByRole('button', {
-    name: 'Cancel',
-    exact: true
-  }).click();
-  await expect(page.locator('.response')).toContainText('Action canceled');
-  await page.evaluate(() => window.speechListener({
-    type: 'text',
-    text: 'Open calculator'
-  }));
-  await page.getByRole('button', {
-    name: 'Confirm',
-    exact: true
-  }).click();
+  expect(await page.evaluate(() => window.calls.find(c => c[0] === 'speak')[1].text)).toContain('Say confirm to approve, or cancel');
+  await page.evaluate(() => window.speechListener({ type: 'text', text: 'cancel' }));
+  await expect.poll(() => page.evaluate(() => window.calls.filter(c => c[0] === 'cancel').length)).toBe(1);
+  await page.evaluate(() => window.speechListener({ type: 'text', text: 'Open calculator' }));
+  await expect.poll(() => page.evaluate(() => window.calls.filter(c => c[0] === 'execute').length)).toBe(2);
+  await page.evaluate(() => window.speechListener({ type: 'text', text: 'confirm' }));
+  await expect.poll(() => page.evaluate(() => window.calls.filter(c => c[0] === 'confirm').length)).toBe(1);
+  await expect(page.locator('.response')).toHaveCount(0);
+  await page.screenshot({ animations: 'disabled', path: testInfo.outputPath('voice-stays-jelly.png') });
+  await page.evaluate(() => window.speechListener({ type: 'text', text: 'Hey Jarvis, open the chat box.' }));
   await expect(page.locator('.response')).toContainText('App opened');
+  await page.screenshot({ animations: 'disabled', path: testInfo.outputPath('chat-on-request.png') });
 });
 test('owner settings invoke the local validated settings bridge', async ({
   page
@@ -455,4 +452,23 @@ test('Escape cancels a pending AI reply and ignores late results', async ({ page
   await page.evaluate(() => window.resolveReply({ message: 'Late result must not reopen the panel.' }));
   await expect(page.locator('.response')).toHaveCount(0);
   expect(await page.evaluate(() => window.calls.filter(c => c[0] === 'cancelReply').length)).toBeGreaterThan(0);
+});
+
+test('voice model errors stay compact and right-click opens their details', async ({ page }) => {
+  await desktopMock(page, { ...defaults, volume: 80 });
+  await page.goto('/');
+  await page.evaluate(() => { window.jarvis.execute = async () => ({ message: 'Start Ollama and install a model, then check the connection in Settings.' }); });
+  await page.getByRole('button', { name: 'Start listening', exact: true }).click();
+  await page.evaluate(() => window.speechListener({ type: 'text', text: 'Explain space' }));
+  await expect.poll(() => page.evaluate(() => window.calls.filter(c => c[0] === 'speak').length)).toBe(1);
+  await expect(page.locator('.response')).toHaveCount(0);
+  await page.evaluate(() => window.navigateListener('command'));
+  await expect(page.locator('.response')).toContainText('Start Ollama');
+});
+
+test('browser right-click menu exposes chat only when requested', async ({ page }) => {
+  await page.goto('/');
+  await page.locator('.jelly-button').click({ button: 'right' });
+  await page.getByRole('menuitem', { name: /Open chat/ }).click();
+  await expect(page.getByRole('textbox', { name: 'Your command' })).toBeVisible();
 });

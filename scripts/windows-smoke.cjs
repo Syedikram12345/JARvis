@@ -34,6 +34,10 @@ async function main() {
     await page.waitForFunction(() => Boolean(window.jarvis));
     const status = await page.evaluate(() => window.jarvis.getStatus());
     assert.equal(status.desktop, true);
+    const greeting = await page.evaluate(() => window.jarvis.execute('Hey Jarvis'));
+    assert.ok(greeting.message.length > 0);
+    assert.doesNotMatch(greeting.message, /could not reach|unavailable|install|error/i);
+    assert.equal(greeting.confirmation, undefined);
     assert.equal(status.platform, 'win32');
     assert.equal(typeof status.speechAvailable, 'boolean');
     assert.match(status.settings.preferredName, /^.{1,40}$/);

@@ -21,6 +21,7 @@ const neuralSpeech = createNeuralSpeech();
 const MAX_SPEECH_TEXT = 2_000;
 const MAX_SPEECH_JSON = 5_000;
 let mainWindow;
+let startupSoundPlayed = false;
 let tray;
 let settings = { ...DEFAULT_SETTINGS };
 const settingsWriteQueue = createSerialQueue();
@@ -492,7 +493,7 @@ function showContextMenu() {
   if (!mainWindow || mainWindow.isDestroyed()) return { ok: false };
   Menu.buildFromTemplate([
     { label: 'Listen', click: () => showWindow('listen') },
-    { label: 'Type command', click: () => showWindow('command') },
+    { label: 'Open chat', click: () => showWindow('command') },
     { type: 'separator' },
     { label: 'Settings', click: () => showWindow('settings') },
     { label: 'Owner controls', click: () => showWindow('admin') },
@@ -563,6 +564,10 @@ function createWindow() {
     if (!mainWindow) return;
     clampWindowToWorkArea();
     mainWindow.show();
+    if (!startupSoundPlayed) {
+      startupSoundPlayed = true;
+      shell.beep();
+    }
     mainWindow.focus();
   });
   if (process.env.JARVIS_DEV_URL) mainWindow.loadURL(process.env.JARVIS_DEV_URL);

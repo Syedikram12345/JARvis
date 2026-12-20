@@ -54,7 +54,7 @@ function App() {
   const jellyRef = useRef(null);
   const initialized = useRef(false);
   const previousPanel = useRef('none');
-  const voice = useVoice({ desktop, settings, onText: text => submit(text), onError: setError });
+  const voice = useVoice({ desktop, settings, onText: text => submit(text, 'voice'), onError: setError });
   const [browserVoices, setBrowserVoices] = useState([]);
   useEffect(() => { if (panelBody.current) panelBody.current.scrollTop = 0; }, [panel]);
   useEffect(() => {
@@ -65,9 +65,6 @@ function App() {
   useEffect(() => {
     if (menu) menuRef.current?.querySelector('button')?.focus();
   }, [menu]);
-  useEffect(() => {
-    if (error && panel === 'none') setPanel('response');
-  }, [error, panel]);
   async function persist(patch) {
     if (desktop) {
       const next = await window.jarvis.saveSettings(patch);
@@ -112,9 +109,14 @@ function App() {
     return () => window.speechSynthesis?.removeEventListener('voiceschanged', refresh);
   }, []);
   async function openPanel(next) {
+    const preserveReply = next === 'command' && !busyRef.current;
     requestId.current++; busyRef.current = false; setBusy(false);
-    if (desktop) await window.jarvis.cancelReply();
-    setMenu(null); setSaved(''); setError('');
+    if (!preserveReply) {
+      if (desktop) await window.jarvis.cancelReply();
+      setConfirmation(null);
+    }
+    setMenu(null); setSaved('');
+    if (next !== 'command') setError('');
     await voice.stop(); setPanel(next);
   }
   async function toggleListening() {
@@ -145,14 +147,21 @@ function App() {
     try { await persist(patch); setConfirmation(null); setSaved('Saved on this computer.'); }
     catch (e) { setSaved(e.message || 'Could not save settings.'); }
   }
-  async function submit(raw) {
+  async function submit(raw, source = 'typed') {
     const text = raw.trim();
     if (!text || busyRef.current) return;
-    const command = text.replace(/[.!?]+$/, '').toLowerCase();
+    const command = text.replace(/[.!?]+$/, '').toLowerCase().replace(/^(?:(?:hey|hi|hello)[, ]+)?jarvis\b[, ]*(?:please\s+)?/i, '').trim();
+    const showReply = source !== 'voice' || ['command', 'response'].includes(live.current.panel);
+    if (/^(?:open|show)(?: the)? (?:chat|chat box|conversation)$/.test(command)) return openPanel('command');
+    if (/^(?:close|hide)(?: the)? (?:chat|chat box|conversation)$/.test(command)) return openPanel('none');
     if (['stop listening', 'go to sleep'].includes(command)) { await voice.stop(); setPanel('none'); return; }
     if (['new conversation', 'clear conversation', 'forget this conversation'].includes(command)) {
       if (desktop) await window.jarvis.clearConversation();
-      setMessage('A fresh start. What would you like to talk about?'); setConfirmation(null); setPanel('response'); return;
+      setMessage('A fresh start. What would you like to talk about?'); setConfirmation(null);
+      if (showReply) setPanel('response');
+      await voice.pause();
+      await voice.speak('A fresh start. What would you like to talk about?');
+      voice.resume(); return;
     }
     if (command === 'open settings') return openPanel('settings');
     const id = ++requestId.current;
@@ -167,9 +176,11 @@ function App() {
       } else if (/\b(time|date)\b/.test(command)) result = { message: new Date().toLocaleString(undefined, { dateStyle: 'full', timeStyle: 'short' }) };
       else result = { message: 'This is a visual preview. Run the Windows companion for local voice and computer commands. Nothing was changed on your computer.' };
       if (id !== requestId.current) return;
-      setMessage(result.message); setConfirmation(result.confirmation || null); setPanel('response');
-      await voice.speak(result.message);
-    } catch (e) { if (id === requestId.current) { setError(e.message || 'That request could not be completed.'); setPanel('response'); } }
+      setMessage(result.message); setConfirmation(result.confirmation || null);
+      if (showReply) setPanel('response');
+      const spoken = result.confirmation ? `${result.confirmation.label}. Say confirm to approve, or cancel. ${result.message}` : result.message;
+      await voice.speak(spoken);
+    } catch (e) { if (id === requestId.current) { const failure = e.message || 'That request could not be completed.'; setError(failure); if (showReply) setPanel('response'); else await voice.speak(failure); } }
     finally { if (id === requestId.current) { busyRef.current = false; setBusy(false); voice.resume(); } }
   }
   function showMenu(e) {
@@ -212,11 +223,11 @@ function App() {
   const phase = busy && voice.phase !== 'speaking' ? 'thinking' : voice.phase;
   return <main className={`${desktop ? 'native' : 'preview'} ${panel !== 'none' ? 'panel-open' : ''}`} style={{ '--jelly-color': settings.color }}>
     {panel === 'none' && <button ref={jellyRef} className="jelly-button" style={!desktop && position ? { position: 'fixed', left: position.x, top: position.y } : undefined}
-      aria-label={voice.enabled ? 'Stop listening' : 'Start listening'} title="Click to talk · Drag to move · Right-click for settings"
+      aria-label={voice.enabled ? 'Stop listening' : 'Start listening'} title={error ? `${error} · Right-click → Open chat for details` : 'Click to talk · Drag to move · Right-click for chat and settings'}
       onContextMenu={showMenu} onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerEnd} onPointerCancel={pointerEnd} onLostPointerCapture={e => { if (drag.current) pointerEnd(e); }}
       onClick={e => { if (e.detail === 0) toggleListening(); }} onKeyDown={e => { if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) showMenu(e); }}>
       <Jelly phase={phase} dragging={dragging} tilt={tilt} />
-      <span className="sr-only" role="status">{phase === 'listening' ? 'I’m listening' : phase === 'speaking' ? 'Speaking' : phase === 'starting' ? 'Connecting to your microphone' : 'Tap to talk'}</span>
+      <span className="sr-only" role="status">{error || (phase === 'listening' ? 'I’m listening' : phase === 'speaking' ? 'Speaking' : phase === 'starting' ? 'Connecting to your microphone' : 'Tap to talk')}</span>
     </button>}
     {menu && <><div className="menu-dismiss" onPointerDown={() => setMenu(null)} /><div ref={menuRef} className="context-menu" role="menu" aria-label="Companion controls" style={{ left: menu.x, top: menu.y }} onKeyDown={e => {
       if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) {
@@ -225,7 +236,7 @@ function App() {
       }
     }}><span className="menu-label">JARVIS <i /> COMPANION</span>
       <button role="menuitem" onClick={toggleListening}><Mic size={15} />{voice.enabled ? 'Stop listening' : 'Start listening'}<kbd>⇧ Ctrl L</kbd></button>
-      <button role="menuitem" onClick={() => openPanel('command')}><Command size={15} />Type a command<kbd>⇧ Ctrl T</kbd></button>
+      <button role="menuitem" onClick={() => openPanel('command')}><Command size={15} />Open chat<kbd>⇧ Ctrl T</kbd></button>
       <div className="menu-rule" /><button role="menuitem" onClick={() => openPanel('settings')}><Settings size={15} />Settings<kbd>⇧ Ctrl S</kbd></button>
       <button role="menuitem" onClick={() => openPanel('admin')}><Shield size={15} />Owner controls</button>
       <div className="menu-rule" /><small>Browser preview · no desktop access</small>
@@ -272,7 +283,7 @@ function App() {
         <section className="setting-section"><Toggle label="Stay above other windows" value={settings.alwaysOnTop} disabled={!desktop} onChange={value => update({
               alwaysOnTop: value
             })} /><p>{desktop ? 'Drag the jelly itself. Ctrl+Shift+J brings JARVIS back.' : 'Available in the Windows companion, not this preview.'}</p></section>
-        <section className="setting-section shortcuts"><h3>At your fingertips.</h3><p>Right-click the jelly for everything else.</p><dl><dt>Show / hide</dt><dd>Ctrl Shift J</dd><dt>Listen / stop</dt><dd>Ctrl Shift L</dd><dt>Settings</dt><dd>Ctrl Shift S</dd><dt>Type a command</dt><dd>Ctrl Shift T</dd><dt>Back to jelly</dt><dd>Esc</dd></dl></section><button className="panel-link" onClick={() => openPanel('admin')}><Shield size={16} /> Owner controls <ArrowRight size={15} /></button>
+        <section className="setting-section shortcuts"><h3>At your fingertips.</h3><p>Right-click the jelly for everything else.</p><dl><dt>Show / hide</dt><dd>Ctrl Shift J</dd><dt>Listen / stop</dt><dd>Ctrl Shift L</dd><dt>Settings</dt><dd>Ctrl Shift S</dd><dt>Open chat</dt><dd>Ctrl Shift T</dd><dt>Back to jelly</dt><dd>Esc</dd></dl></section><button className="panel-link" onClick={() => openPanel('admin')}><Shield size={16} /> Owner controls <ArrowRight size={15} /></button>
       </> : <>
         <div className="owner-notice"><Shield size={19} /><p>These controls apply only to this computer. They are not a remote admin service or an authentication boundary. Anyone using this Windows account can change them.</p></div>
         <section className="setting-section"><h3>Decide what’s allowed.</h3><p>Actions still ask for confirmation. Changing a permission cancels any pending action.</p>{[['allowApps', 'Open supported applications'], ['allowWeb', 'Open websites & web searches'], ['allowClipboard', 'Write to clipboard'], ['allowNotes', 'Save local notes']].map(([key, label]) => <Toggle key={key} label={label} value={settings[key]} disabled={!desktop} onChange={value => update({

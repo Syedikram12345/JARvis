@@ -144,7 +144,7 @@ test('renderer-originated panel updates resize without sending navigation events
   assert.match(source, /trustedHandler\('jarvis:begin-drag', beginDrag\)/);
   assert.match(source, /trustedHandler\('jarvis:show-menu', showContextMenu\)/);
   assert.match(source, /if \(panel === 'none' && !settings\.onboardingComplete\) panel = 'welcome'/);
-  assert.match(source, /label: 'Type command'/);
+  assert.match(source, /label: 'Open chat'/);
   assert.match(source, /label: 'Owner controls'/);
   assert.match(fs.readFileSync(path.join(__dirname, '../desktop/preload.cjs'), 'utf8'), /showMenu:.*jarvis:show-menu/);
   const installerSource = fs.readFileSync(path.join(__dirname, '../desktop/installer.nsh'), 'utf8');
@@ -228,9 +228,32 @@ test('routes bounded offline commands and exposes system details without executi
   assert.match((await engine.execute('tell me something else')).message, /Select a local model/);
 });
 
-test('local model failures do not fall back to a hosted API', async () => {
-  const engine = createCommandEngine({ chat: async () => { throw new Error('offline'); } });
-  assert.match((await engine.execute('explain something')).message, /local model/);
+test('answers greetings locally and strips a polite Jarvis address before routing', async () => {
+  const sent = [];
+  const engine = createCommandEngine({ chat: async text => { sent.push(text); return 'Sure, here is an answer.'; } });
+
+  assert.equal((await engine.execute('Hey Jarvis!')).message, "Hey! I'm here. What can I help you with?");
+  assert.equal((await engine.execute('Hey, Jarvis!')).message, "Hey! I'm here. What can I help you with?");
+  assert.equal((await engine.execute('Hi, Jarvis!')).message, "Hey! I'm here. What can I help you with?");
+  assert.equal((await engine.execute('hi')).message, "Hey! I'm here. What can I help you with?");
+  assert.equal(sent.length, 0);
+  assert.match((await engine.execute('Jarvis, what is the capital of France?')).message, /here is an answer/);
+  assert.deepEqual(sent, ['what is the capital of France?']);
+  assert.equal((await engine.execute('Hey Jarvis, open calculator')).action.type, 'openApp');
+  assert.equal((await engine.execute('Hey, Jarvis, open calculator')).action.type, 'openApp');
+});
+
+test('local model diagnostics stay actionable without falling back to a hosted API', async () => {
+  const diagnostics = [
+    ['Ollama is unavailable at 127.0.0.1:11434. Start the local Ollama service and try again.', /Start the local Ollama service/],
+    ['No local Ollama models are installed. Install a model in Ollama, then try again.', /Install a model in Ollama/],
+  ];
+  for (const [diagnostic, nextStep] of diagnostics) {
+    const engine = createCommandEngine({ chat: async () => { throw new Error(diagnostic); } });
+    const result = await engine.execute('explain something');
+    assert.match(result.message, new RegExp(diagnostic.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    assert.match(result.message, nextStep);
+  }
 });
 
 test('Windows app launch uses absolute System32 paths and fixed arguments', () => {
