@@ -36,9 +36,17 @@ async function main() {
     assert.equal(status.desktop, true);
     assert.equal(status.platform, 'win32');
     assert.equal(typeof status.speechAvailable, 'boolean');
+    assert.match(status.settings.preferredName, /^.{1,40}$/);
+    assert.equal(status.settings.onboardingComplete, false);
+    assert.equal(typeof status.installerNameProvided, 'boolean');
     assert.ok(Array.isArray(status.voices));
+    const compactSize = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getSize());
+    assert.deepEqual(compactSize, [160, 180]);
+    assert.equal(await page.evaluate(() => ['showMenu', 'beginDrag', 'endDrag', 'setPanel', 'onNavigate'].every(name => typeof window.jarvis[name] === 'function')), true);
+    await page.evaluate(() => window.jarvis.beginDrag());
+    await page.evaluate(() => window.jarvis.endDrag());
     assert.equal((await page.evaluate(() => window.jarvis.execute('What time is it?'))).confirmation, undefined);
-    await page.evaluate(() => window.jarvis.saveSettings({ allowApps: false, color: '#7bd9b1' }));
+    await page.evaluate(() => window.jarvis.saveSettings({ allowApps: false, color: '#7bd9b1', preferredName: 'Ada', onboardingComplete: true }));
     const denied = await page.evaluate(() => window.jarvis.execute('Open calculator'));
     assert.equal(denied.confirmation, undefined);
     await page.evaluate(() => window.jarvis.saveSettings({ allowApps: true }));
@@ -54,6 +62,12 @@ async function main() {
       return events;
     });
     assert.deepEqual(echoedNavigation, [], 'Renderer panel changes must not echo into the navigation listener');
+    const settingsSize = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getSize());
+    assert.deepEqual(settingsSize, [420, 620]);
+    await page.evaluate(() => window.jarvis.setPanel('command'));
+    const commandSize = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getSize());
+    assert.deepEqual(commandSize, [360, 400]);
+    await page.evaluate(() => window.jarvis.setPanel('none'));
     const windowState = await app.evaluate(({ BrowserWindow }) => {
       const win = BrowserWindow.getAllWindows()[0];
       return { alwaysOnTop: win.isAlwaysOnTop(), visible: win.isVisible(), size: win.getSize() };

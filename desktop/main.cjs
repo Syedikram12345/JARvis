@@ -1,7 +1,7 @@
 'use strict';
 
-const { app, BrowserWindow, clipboard, ipcMain, Menu, nativeImage, Tray, globalShortcut, shell } = require('electron');
-const { spawn } = require('node:child_process');
+const { app, BrowserWindow, clipboard, ipcMain, Menu, nativeImage, Tray, globalShortcut, shell, screen } = require('electron');
+const { spawn, execFileSync } = require('node:child_process');
 const { lookup } = require('node:dns/promises');
 const fs = require('node:fs/promises');
 const path = require('node:path');
@@ -9,7 +9,8 @@ const zlib = require('node:zlib');
 const { createCommandEngine, createConfirmationManager, buildAppCommand, isAllowedHttpsUrl, isPublicAddress } = require('./commands.cjs');
 const {
   DEFAULT_SETTINGS, validateSettings, speechArgs, makeSpeechEvent, createSerialQueue,
-  isExpectedFileUrl, isTrustedAudioPermission, speechExecutablePath: getSpeechExecutablePath,
+  isExpectedFileUrl, isTrustedAudioPermission, parseInstallerPreferredName,
+  speechExecutablePath: getSpeechExecutablePath,
 } = require('./backend.cjs');
 
 const MAX_SPEECH_TEXT = 2_000;
@@ -23,6 +24,14 @@ let confirmations;
 let engine;
 let listener;
 let speaking;
+let installerNameProvided = false;
+let dragTimer;
+let dragSession;
+
+const PANEL_SIZE = Object.freeze({
+  none: [160, 180], listen: [360, 400], response: [360, 400], command: [360, 400],
+  settings: [420, 620], admin: [420, 620], welcome: [420, 620],
+});
 
 function encodePng() {
   const width = 16;
@@ -116,6 +125,18 @@ async function loadSettings() {
   } catch {
     settings = { ...DEFAULT_SETTINGS };
   }
+  if (!settings.onboardingComplete && settings.preferredName === 'Boss' && process.platform === 'win32') {
+    try {
+      const output = execFileSync('reg.exe', ['query', 'HKCU\\Software\\JARVIS', '/v', 'PreferredName'], {
+        encoding: 'utf8', windowsHide: true, timeout: 2_000, stdio: ['ignore', 'pipe', 'ignore'],
+      });
+      const value = parseInstallerPreferredName(output);
+      if (value) {
+        settings = validateSettings({ preferredName: value }, settings);
+        installerNameProvided = true;
+      }
+    } catch { /* Portable installs have no installer preference. */ }
+  }
 }
 
 async function persistSettings(snapshot = settings) {
@@ -178,6 +199,7 @@ async function getStatus() {
     desktop: true,
     platform: process.platform,
     settings: { ...settings },
+    installerNameProvided,
     voices,
     speechAvailable: Boolean(recognition.ok),
     ...(!recognition.ok ? { speechError: typeof recognition.message === 'string' ? recognition.message : 'Windows speech recognition is unavailable.' } : {}),
@@ -265,6 +287,12 @@ function stopListening() {
     if (!processToStop.killed) processToStop.kill();
   }
   emitSpeech({ type: 'stopped' });
+}
+
+function stopVoiceAndDrag() {
+  stopListening();
+  stopSpeaking();
+  endDrag();
 }
 
 function startListening() {
@@ -380,33 +408,90 @@ async function speak(request) {
 
 function navigate(panel) {
   if (!mainWindow || mainWindow.isDestroyed()) return;
-  if (!['none', 'settings', 'admin', 'listen', 'hide'].includes(panel)) throw new Error('Unknown panel.');
+  if (!Object.hasOwn(PANEL_SIZE, panel) && panel !== 'hide') throw new Error('Unknown panel.');
+  if (panel === 'hide') return hideWindow();
   resizePanel(panel);
   mainWindow.webContents.send('jarvis:navigate', panel);
 }
 
 function resizePanel(panel) {
   if (!mainWindow || mainWindow.isDestroyed()) return;
-  if (!['none', 'settings', 'admin', 'listen', 'hide'].includes(panel)) throw new Error('Unknown panel.');
-  const expanded = panel === 'settings' || panel === 'admin';
-  mainWindow.setSize(expanded ? 470 : 330, expanded ? 680 : 400);
+  const size = Object.hasOwn(PANEL_SIZE, panel) ? PANEL_SIZE[panel] : null;
+  if (!size) throw new Error('Unknown panel.');
+  mainWindow.setSize(...size);
+  clampWindowToWorkArea();
 }
 
 function showWindow(panel = 'none') {
   if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (panel === 'none' && !settings.onboardingComplete) panel = 'welcome';
   mainWindow.show();
   mainWindow.focus();
   navigate(panel);
 }
 
+function clampWindowToWorkArea(position = mainWindow?.getPosition()) {
+  if (!mainWindow || mainWindow.isDestroyed() || !position) return;
+  const [x, y] = position;
+  const display = screen.getDisplayMatching({ x, y, width: 1, height: 1 });
+  const { x: left, y: top, width, height } = display.workArea;
+  const [windowWidth, windowHeight] = mainWindow.getSize();
+  mainWindow.setPosition(
+    Math.min(Math.max(x, left), left + Math.max(0, width - windowWidth)),
+    Math.min(Math.max(y, top), top + Math.max(0, height - windowHeight)),
+  );
+}
+
+function beginDrag() {
+  if (!mainWindow || mainWindow.isDestroyed() || dragSession) return { ok: false };
+  const cursor = screen.getCursorScreenPoint();
+  const [x, y] = mainWindow.getPosition();
+  dragSession = { offsetX: cursor.x - x, offsetY: cursor.y - y };
+  let ticks = 0;
+  dragTimer = setInterval(() => {
+    if (!dragSession || !mainWindow || mainWindow.isDestroyed() || ticks++ > 900) return endDrag();
+    const point = screen.getCursorScreenPoint();
+    clampWindowToWorkArea([point.x - dragSession.offsetX, point.y - dragSession.offsetY]);
+  }, 16);
+  return { ok: true };
+}
+
+function endDrag() {
+  if (dragTimer) clearInterval(dragTimer);
+  dragTimer = null;
+  dragSession = null;
+  return { ok: true };
+}
+
+function hideWindow() {
+  stopVoiceAndDrag();
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.hide();
+  return { ok: true };
+}
+
+function showContextMenu() {
+  if (!mainWindow || mainWindow.isDestroyed()) return { ok: false };
+  Menu.buildFromTemplate([
+    { label: 'Listen', click: () => showWindow('listen') },
+    { label: 'Type command', click: () => showWindow('command') },
+    { type: 'separator' },
+    { label: 'Settings', click: () => showWindow('settings') },
+    { label: 'Owner controls', click: () => showWindow('admin') },
+    { type: 'separator' },
+    { label: 'Hide', click: hideWindow },
+    { label: 'Quit', click: () => app.quit() },
+  ]).popup({ window: mainWindow });
+  return { ok: true };
+}
+
 function createWindow() {
   mainWindow = new BrowserWindow({
-    width: 330,
-    height: 400,
-    minWidth: 330,
-    minHeight: 400,
-    maxWidth: 470,
-    maxHeight: 680,
+    width: 160,
+    height: 180,
+    minWidth: 160,
+    minHeight: 180,
+    maxWidth: 420,
+    maxHeight: 620,
     frame: false,
     transparent: true,
     resizable: false,
@@ -455,7 +540,12 @@ function createWindow() {
       if (!isTrustedUrl(target)) event.preventDefault();
     } catch { event.preventDefault(); }
   });
-  mainWindow.once('ready-to-show', () => mainWindow && showWindow('none'));
+  mainWindow.once('ready-to-show', () => {
+    if (!mainWindow) return;
+    clampWindowToWorkArea();
+    mainWindow.show();
+    mainWindow.focus();
+  });
   if (process.env.JARVIS_DEV_URL) mainWindow.loadURL(process.env.JARVIS_DEV_URL);
   else mainWindow.loadFile(path.join(app.getAppPath(), 'dist', 'index.html'));
   mainWindow.on('closed', () => { mainWindow = null; });
@@ -486,7 +576,10 @@ function registerIpc() {
   trustedHandler('jarvis:speak', speak);
   trustedHandler('jarvis:stop-speaking', () => { stopSpeaking(); return { ok: true }; });
   trustedHandler('jarvis:set-panel', resizePanel);
-  trustedHandler('jarvis:hide', () => { if (mainWindow) mainWindow.hide(); return { ok: true }; });
+  trustedHandler('jarvis:show-menu', showContextMenu);
+  trustedHandler('jarvis:begin-drag', beginDrag);
+  trustedHandler('jarvis:end-drag', endDrag);
+  trustedHandler('jarvis:hide', hideWindow);
   trustedHandler('jarvis:quit', () => { app.quit(); return { ok: true }; });
 }
 
@@ -497,18 +590,17 @@ app.whenReady().then(async () => {
   createWindow();
   createTray();
   registerIpc();
-  globalShortcut.register('Control+Shift+J', () => {
-    if (!mainWindow) return;
-    if (mainWindow.isVisible()) mainWindow.hide(); else showWindow('none');
-  });
+  globalShortcut.register('Control+Shift+J', () => mainWindow?.isVisible() ? hideWindow() : showWindow('none'));
+  globalShortcut.register('Control+Shift+L', () => showWindow('listen'));
+  globalShortcut.register('Control+Shift+S', () => showWindow('settings'));
+  globalShortcut.register('Control+Shift+T', () => showWindow('command'));
 }).catch((error) => {
   console.error(error.message);
   app.quit();
 });
 
 app.on('before-quit', () => {
-  stopListening();
-  stopSpeaking();
+  stopVoiceAndDrag();
   globalShortcut.unregisterAll();
   if (tray) tray.destroy();
 });
