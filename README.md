@@ -70,6 +70,17 @@ Stop listening
 
 Opening an app/site or changing the clipboard requires short-lived, single-use approval. Disabling a capability cancels pending approvals and prevents the underlying native action, not just its UI. Notes also require confirmation and are appended locally; existing files are not overwritten.
 
+## Local reminders
+
+Use the Windows app’s voice or text box:
+
+- “Remind me in ten minutes to stretch.”
+- “Remind me tomorrow at seven PM to revise Computer Fundamentals.”
+- “List reminders.”
+- “Cancel reminder 1.”
+
+Use AM/PM or a full 24-hour time like 19:00. If you omit the day, JARVIS chooses the next occurrence and says the date and time back. Reminders do not require Ollama, Kokoro, or internet. They are saved locally in `reminders.json` in JARVIS’s app-data folder. Keep JARVIS running in the tray for on-time notifications. It checks for missed reminders after the computer wakes or the app is reopened; the app does not wake the computer or run while fully closed. Allow JARVIS notifications in Windows to see alerts.
+
 ## Optional local AI
 
 Basic commands and greetings such as “Hi, Jarvis” work without a model. General AI answers still need Ollama running with an installed model; the app reports connection, missing-model, and timeout problems separately. For contextual conversation:

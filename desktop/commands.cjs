@@ -1,5 +1,7 @@
 'use strict';
 
+const { parseReminderCommand, formatReminderTime } = require('./reminders.cjs');
+
 const net = require('node:net');
 const { randomUUID } = require('node:crypto');
 const path = require('node:path');
@@ -59,7 +61,7 @@ function stripJarvisAddress(text) {
   return text.replace(/^(?:(?:hey|hi|hello)(?:\s*,\s*|\s+))?jarvis\b(?:\s*[,!:—-]\s*|\s+)(?:please\s+)?/i, '').trim();
 }
 
-function createCommandEngine({ platform = process.platform, now = () => new Date(), saveNote = async () => {}, chat = async () => null } = {}) {
+function createCommandEngine({ platform = process.platform, now = () => new Date(), saveNote = async () => {}, chat = async () => null, reminders = null } = {}) {
   return {
     async execute(input) {
       if (typeof input !== 'string' || !input.trim() || input.length > MAX_COMMAND_LENGTH) {
@@ -74,7 +76,7 @@ function createCommandEngine({ platform = process.platform, now = () => new Date
       const normalized = text.toLowerCase().replace(/[.!?]+$/, '').trim();
 
       if (/^(help|what can you do|commands)$/.test(normalized)) {
-        return { message: 'I can tell the time and date, show basic system info, save notes, open approved apps or public HTTPS websites with confirmation, search the web with confirmation, copy text with confirmation, and answer questions when a local model is selected.' };
+        return { message: 'I can tell the time and date, show basic system info, set reminders, save notes, open approved apps or public HTTPS websites with confirmation, search the web with confirmation, copy text with confirmation, and answer questions when a local model is selected.' };
       }
       if (/^(time|what time is it|tell me the time)$/.test(normalized)) {
         return { message: `The time is ${now().toLocaleTimeString()}.` };
@@ -85,6 +87,29 @@ function createCommandEngine({ platform = process.platform, now = () => new Date
       if (/^(system info|computer info)$/.test(normalized)) {
         const name = ({ darwin: 'macOS', win32: 'Windows', linux: 'Linux' })[platform] || 'this computer';
         return { message: `This app is running on ${name}.` };
+      }
+
+      const reminder = parseReminderCommand(text, now());
+      if (reminder) {
+        if (reminder.error) return { message: reminder.error };
+        if (!reminders) return { message: 'Local reminders are unavailable.' };
+        try {
+          if (reminder.type === 'add') {
+            const item = await reminders.add(reminder.task, reminder.dueAt);
+            return { message: `Reminder ${item.id} set for ${formatReminderTime(item.dueAt)}: ${item.task}` };
+          }
+          if (reminder.type === 'cancel') {
+            const canceled = await reminders.cancel(reminder.id);
+            return { message: canceled ? `Canceled reminder ${reminder.id}.` : `There is no pending reminder ${reminder.id}.` };
+          }
+          const items = await reminders.list();
+          if (!items.length) return { message: 'You have no pending reminders.' };
+          const upcoming = items.slice(0, 5).map(item => `${item.id}: ${item.task} at ${formatReminderTime(item.dueAt)}`).join('\n');
+          const more = items.length > 5 ? `\nShowing the next five of ${items.length} reminders.` : '';
+          return { message: upcoming + more };
+        } catch (error) {
+          return { message: `Could not manage reminders: ${error.message || 'local storage is unavailable.'}` };
+        }
       }
 
       const note = text.match(/^take a note\s+([\s\S]+)$/i);
@@ -143,7 +168,7 @@ function createCommandEngine({ platform = process.platform, now = () => new Date
         const message = typeof error?.message === 'string' ? error.message.trim() : '';
         return { message: message ? message.slice(0, 8000) : 'I could not get a reply from the local model. Check that it is running and selected in settings.' };
       }
-      return { message: 'I can help with time, date, system info, notes, approved apps, websites, web searches, and copying text. Select a local model to ask other questions.' };
+      return { message: 'I can help with time, date, system info, reminders, notes, approved apps, websites, web searches, and copying text. Select a local model to ask other questions.' };
     },
   };
 }

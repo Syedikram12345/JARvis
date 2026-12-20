@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, BrowserWindow, clipboard, ipcMain, Menu, nativeImage, Tray, globalShortcut, shell, screen } = require('electron');
+const { app, BrowserWindow, clipboard, ipcMain, Menu, nativeImage, Tray, globalShortcut, shell, screen, Notification, powerMonitor } = require('electron');
 const { spawn, execFileSync } = require('node:child_process');
 const { lookup } = require('node:dns/promises');
 const fs = require('node:fs/promises');
@@ -13,6 +13,7 @@ const {
   speechExecutablePath: getSpeechExecutablePath,
 } = require('./backend.cjs');
 
+const { createReminderStore } = require('./reminders.cjs');
 const { createConversation } = require('./conversation.cjs');
 const { createNeuralSpeech } = require('./neural-speech.cjs');
 const conversation = createConversation();
@@ -30,6 +31,10 @@ let confirmations;
 let replyGeneration = 0;
 let pendingConfirmationId = null;
 let engine;
+let reminderStore;
+let reminderTimer;
+let checkingReminders = false;
+const reminderNotifications = new Set();
 let listener;
 let speaking;
 let installerNameProvided = false;
@@ -234,7 +239,56 @@ async function getAIStatus() {
 
 function initializeEngine() {
   confirmations = createConfirmationManager();
-  engine = createCommandEngine({ saveNote, chat: text => conversation.chat(text, { ...settings }) });
+  const reminderPath = path.join(app.getPath('userData'), 'reminders.json');
+  reminderStore = createReminderStore({
+    read: () => fs.readFile(reminderPath, 'utf8'),
+    write: contents => atomicWrite(reminderPath, contents),
+    notify: showReminder,
+  });
+  engine = createCommandEngine({ reminders: reminderStore, saveNote, chat: text => conversation.chat(text, { ...settings }) });
+}
+
+function showReminder(item) {
+  const title = 'JARVIS reminder';
+  const body = item.task;
+  const balloon = () => {
+    if (process.platform !== 'win32' || !tray || tray.isDestroyed()) return false;
+    try { tray.displayBalloon({ title, content: body, iconType: 'info' }); return true; }
+    catch { return false; }
+  };
+  // Portable builds do not create the Start Menu shortcut required by Windows toasts.
+  if (process.env.PORTABLE_EXECUTABLE_FILE || !Notification.isSupported()) return balloon();
+  try {
+    const notification = new Notification({ title, body });
+    reminderNotifications.add(notification);
+    return new Promise(resolve => {
+      let shown = false;
+      const release = () => reminderNotifications.delete(notification);
+      const timeout = setTimeout(() => {
+        if (!shown) {
+          // The OS may not report a show event while Do Not Disturb is active.
+          // Avoid duplicating a notification already submitted to the OS.
+          release();
+          resolve(true);
+        }
+      }, 3_000);
+      notification.once('show', () => { shown = true; clearTimeout(timeout); resolve(true); });
+      notification.once('close', () => { clearTimeout(timeout); release(); resolve(true); });
+      notification.once('failed', () => { clearTimeout(timeout); release(); resolve(balloon()); });
+      notification.once('click', () => { release(); showWindow('command'); });
+      try { notification.show(); }
+      catch { clearTimeout(timeout); release(); resolve(balloon()); }
+      setTimeout(release, 60_000).unref();
+    });
+  } catch { return balloon(); }
+}
+
+async function checkReminders() {
+  if (checkingReminders) return;
+  checkingReminders = true;
+  try { await reminderStore.deliverDue(); }
+  catch (error) { console.error('Could not check local reminders:', error.message); }
+  finally { checkingReminders = false; }
 }
 
 function invalidateReply() {
@@ -626,13 +680,21 @@ function registerIpc() {
   trustedHandler('jarvis:quit', () => { app.quit(); return { ok: true }; });
 }
 
-app.whenReady().then(async () => {
+const primaryInstance = app.requestSingleInstanceLock();
+if (!primaryInstance) app.quit();
+if (primaryInstance) app.on('second-instance', () => showWindow('none'));
+
+if (primaryInstance) app.whenReady().then(async () => {
+  if (process.platform === 'win32') app.setAppUserModelId('com.jarvis.assistant');
   devOrigin = getDevOrigin();
   await loadSettings();
   initializeEngine();
   createWindow();
   createTray();
   registerIpc();
+  powerMonitor.on('resume', checkReminders);
+  reminderTimer = setInterval(checkReminders, 5_000);
+  void checkReminders();
   globalShortcut.register('Control+Shift+J', () => mainWindow?.isVisible() ? hideWindow() : showWindow('none'));
   globalShortcut.register('Control+Shift+L', () => showWindow('listen'));
   globalShortcut.register('Control+Shift+S', () => showWindow('settings'));
@@ -643,6 +705,7 @@ app.whenReady().then(async () => {
 });
 
 app.on('before-quit', () => {
+  clearInterval(reminderTimer);
   stopVoiceAndDrag();
   globalShortcut.unregisterAll();
   if (tray) tray.destroy();
