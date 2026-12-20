@@ -30,37 +30,56 @@ internal static class SpeechWorker
         return new List<RecognizerInfo>(SpeechRecognitionEngine.InstalledRecognizers());
     }
 
-    private static object CheckRecognizer()
+    internal static int SelectRecognizerIndex(IList<CultureInfo> installed, CultureInfo preferred)
+    {
+        for (int i = 0; i < installed.Count; i++)
+            if (installed[i].Equals(preferred)) return i;
+        for (int i = 0; i < installed.Count; i++)
+            if (installed[i].TwoLetterISOLanguageName == preferred.TwoLetterISOLanguageName) return i;
+        // Built-in commands are English; do not silently choose an unrelated language.
+        for (int i = 0; i < installed.Count; i++)
+            if (installed[i].Name == "en-US") return i;
+        for (int i = 0; i < installed.Count; i++)
+            if (installed[i].TwoLetterISOLanguageName == "en") return i;
+        return -1;
+    }
+
+    private static RecognizerInfo SelectRecognizer(List<RecognizerInfo> installed)
+    {
+        int index = SelectRecognizerIndex(
+            installed.ConvertAll(delegate(RecognizerInfo info) { return info.Culture; }),
+            CultureInfo.CurrentCulture);
+        return index < 0 ? null : installed[index];
+    }
+
+    private static Dictionary<string, object> CheckRecognizer()
     {
         List<RecognizerInfo> recognizers = InstalledRecognizers();
         List<string> languages = recognizers.ConvertAll(delegate(RecognizerInfo info) { return info.Culture.Name; });
-        if (recognizers.Count == 0)
-        {
-            return Result(false, "No Windows offline speech recognizer is installed. Add a speech language in Windows Settings, then try again.");
-        }
-
-        string culture = CultureInfo.CurrentCulture.Name;
-        bool available = languages.Contains(culture);
-        string message = available ? "" : String.Format(
-            "Windows has no offline recognizer for {0}. Installed speech languages: {1}. Add a matching speech language in Windows Settings.",
-            culture, String.Join(", ", languages.ToArray()));
-        return new Dictionary<string, object> { { "ok", available }, { "message", message }, { "languages", languages } };
+        RecognizerInfo selected = SelectRecognizer(recognizers);
+        string message = selected != null ? "" : String.Format(
+            "No compatible offline recognizer is installed for {0}. Installed speech languages: {1}. Add an English speech recognizer or one matching your language in Windows Settings.",
+            CultureInfo.CurrentCulture.Name, languages.Count == 0 ? "none" : String.Join(", ", languages.ToArray()));
+        return new Dictionary<string, object> {
+            { "ok", selected != null }, { "message", message }, { "languages", languages },
+            { "selectedLanguage", selected == null ? "" : selected.Culture.Name }
+        };
     }
 
     private static void Listen()
     {
-        Dictionary<string, object> check = (Dictionary<string, object>)CheckRecognizer();
-        if (!(bool)check["ok"])
+        RecognizerInfo selected = SelectRecognizer(InstalledRecognizers());
+        if (selected == null)
         {
-            Write(new Dictionary<string, object> { { "type", "error" }, { "message", check["message"] } });
+            Write(new Dictionary<string, object> { { "type", "error" }, { "message", CheckRecognizer()["message"] } });
             return;
         }
 
-        string culture = CultureInfo.CurrentCulture.Name;
+        string culture = selected.Culture.Name;
         SpeechRecognitionEngine recognizer = null;
         try
         {
-            recognizer = new SpeechRecognitionEngine(new CultureInfo(culture));
+            recognizer = new SpeechRecognitionEngine(selected);
             recognizer.SetInputToDefaultAudioDevice();
             recognizer.LoadGrammar(new DictationGrammar());
         }
