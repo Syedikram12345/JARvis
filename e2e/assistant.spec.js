@@ -9,14 +9,16 @@ const defaults = {
   allowApps: true,
   allowWeb: true,
   allowClipboard: true,
-  allowNotes: true
+  allowNotes: true,
+  preferredName: 'Boss',
+  onboardingComplete: true
 };
 test.beforeEach(async ({
   page
 }) => {
   await page.addInitScript(() => {
     if (!localStorage.getItem('jarvis.preferences')) localStorage.setItem('jarvis.preferences', JSON.stringify({
-      volume: 0
+      volume: 0, onboardingComplete: true, preferredName: 'Boss'
     }));
   });
 });
@@ -26,9 +28,8 @@ test('minimal companion handles a typed command and explains browser limitations
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));
   await page.goto('/');
-  await page.getByRole('button', {
-    name: 'Type a command'
-  }).click();
+  await expect(page.locator('.jelly-button')).toBeVisible();
+  await page.keyboard.press('Control+Shift+t');
   await page.getByRole('textbox', {
     name: 'Your command'
   }).fill('Open calculator');
@@ -49,10 +50,7 @@ test('color and volume preferences persist and owner capabilities are disabled i
   page
 }) => {
   await page.goto('/');
-  await page.getByRole('button', {
-    name: 'Open settings',
-    exact: true
-  }).click();
+  await openSettings(page);
   await page.getByRole('button', {
     name: 'Jade color'
   }).click();
@@ -60,10 +58,7 @@ test('color and volume preferences persist and owner capabilities are disabled i
     name: 'Jade color'
   })).toHaveAttribute('aria-pressed', 'true');
   await page.reload();
-  await page.getByRole('button', {
-    name: 'Open settings',
-    exact: true
-  }).click();
+  await openSettings(page);
   await expect(page.getByRole('button', {
     name: 'Jade color'
   })).toHaveAttribute('aria-pressed', 'true');
@@ -135,10 +130,7 @@ test('microphone diagnostic releases the input on panel exit', async ({
     };
   });
   await page.goto('/');
-  await page.getByRole('button', {
-    name: 'Open settings',
-    exact: true
-  }).click();
+  await openSettings(page);
   await page.getByRole('button', {
     name: 'Test microphone',
     exact: true
@@ -178,14 +170,21 @@ test('voice recognizes a command and stops on spoken instruction', async ({
       transcript: 'Stop listening.'
     }]]
   }));
-  await expect(page.locator('.response')).toContainText('Microphone off');
+  await expect(page.locator('.response')).toHaveCount(0);
   await expect(page.getByRole('button', {
     name: 'Start listening',
     exact: true
   })).toBeVisible();
 });
-async function desktopMock(page) {
-  await page.addInitScript(initial => {
+async function openSettings(page) {
+  if (await page.evaluate(() => Boolean(window.jarvis))) await page.evaluate(() => window.navigateListener('settings'));
+  else {
+    await page.locator('.jelly-button').click({ button: 'right' });
+    await page.getByRole('menuitem', { name: /^Settings/ }).click();
+  }
+}
+async function desktopMock(page, initial = defaults, installerNameProvided = false) {
+  await page.addInitScript(({ initial, installerNameProvided }) => {
     let settings = initial;
     window.calls = [];
     window.jarvis = {
@@ -193,7 +192,8 @@ async function desktopMock(page) {
         desktop: true,
         settings,
         voices: [],
-        speechAvailable: true
+        speechAvailable: true,
+        installerNameProvided
       }),
       saveSettings: async patch => {
         settings = {
@@ -207,6 +207,9 @@ async function desktopMock(page) {
         };
       },
       setPanel: async () => {},
+      beginDrag: async () => window.calls.push(['beginDrag']),
+      endDrag: async () => window.calls.push(['endDrag']),
+      showMenu: async () => window.calls.push(['showMenu']),
       onNavigate: listener => {
         window.navigateListener = listener;
         return () => {};
@@ -227,7 +230,7 @@ async function desktopMock(page) {
         window.calls.push(['stopListening']);
       },
       stopSpeaking: async () => {},
-      speak: async () => {},
+      speak: async request => window.calls.push(['speak', request]),
       execute: async text => {
         window.calls.push(['execute', text]);
         return {
@@ -251,7 +254,7 @@ async function desktopMock(page) {
         };
       }
     };
-  }, defaults);
+  }, { initial, installerNameProvided });
 }
 test('local desktop voice uses native bridge and confirms side effects explicitly', async ({
   page
@@ -262,7 +265,7 @@ test('local desktop voice uses native bridge and confirms side effects explicitl
     name: 'Start listening',
     exact: true
   }).click();
-  await expect(page.locator('.presence-state')).toContainText('I’m listening');
+  await expect(page.locator('[role=status]')).toContainText('I’m listening');
   await page.evaluate(() => window.speechListener({
     type: 'text',
     text: 'Open calculator'
@@ -289,10 +292,7 @@ test('owner settings invoke the local validated settings bridge', async ({
 }) => {
   await desktopMock(page);
   await page.goto('/');
-  await page.getByRole('button', {
-    name: 'Open settings',
-    exact: true
-  }).click();
+  await openSettings(page);
   await page.locator('.panel-link').click();
   await page.getByRole('switch', {
     name: 'Open supported applications'
@@ -310,10 +310,7 @@ test('narrow view retains settings and has no horizontal overflow', async ({
   });
   await page.goto('/');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-  await page.getByRole('button', {
-    name: 'Open settings',
-    exact: true
-  }).click();
+  await openSettings(page);
   await expect(page.getByRole('button', {
     name: 'Rose color'
   })).toBeVisible();
@@ -321,7 +318,7 @@ test('narrow view retains settings and has no horizontal overflow', async ({
 });
 
 test('desktop is transparent and tray listening enables the renderer', async ({ page }) => {
-  await page.setViewportSize({ width: 330, height: 400 });
+  await page.setViewportSize({ width: 160, height: 180 });
   await desktopMock(page);
   await page.goto('/');
   await expect(page.locator('html')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
@@ -329,7 +326,55 @@ test('desktop is transparent and tray listening enables the renderer', async ({ 
   await expect(page.locator('.preview-header')).toHaveCount(0);
   await page.screenshot({ path: '.hoplite/artifacts/jelly-native-renderer.png', omitBackground: true });
   await page.evaluate(() => window.navigateListener('listen'));
-  await expect(page.locator('.presence-state')).toContainText('I’m listening');
+  await expect(page.locator('[role=status]')).toContainText('I’m listening');
   await page.evaluate(() => window.navigateListener('hide'));
-  await expect(page.locator('.presence-state')).toContainText('Tap to talk');
+  await expect(page.locator('[role=status]')).toContainText('Tap to talk');
+});
+
+
+test('first launch asks for a name once, then stays jelly-only', async ({ page }) => {
+  await page.addInitScript(() => localStorage.removeItem('jarvis.preferences'));
+  await page.goto('/');
+  await expect(page.getByRole('region', { name: 'Welcome to JARVIS' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('region', { name: 'Welcome to JARVIS' })).toBeVisible();
+  await page.getByRole('textbox', { name: 'Your name or nickname' }).fill('Alex');
+  await page.getByRole('button', { name: 'Make yourself at home' }).click();
+  await expect(page.locator('.jelly-button')).toBeVisible();
+  await expect(page.locator('section')).toHaveCount(0);
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('jarvis.preferences')).preferredName)).toBe('Alex');
+});
+
+test('installer name is greeted automatically only on first launch', async ({ page }) => {
+  await desktopMock(page, { ...defaults, onboardingComplete: false, preferredName: 'Alex', volume: 80 }, true);
+  await page.goto('/');
+  await expect.poll(() => page.evaluate(() => window.calls.filter(c => c[0] === 'speak').length)).toBe(1);
+  expect(await page.evaluate(() => window.calls.find(c => c[0] === 'speak')[1].text)).toBe('Welcome, Alex.');
+  await expect(page.locator('.jelly-button')).toBeVisible();
+  await page.evaluate(() => window.navigateListener('settings'));
+  await page.getByRole('button', { name: 'Back to companion' }).click();
+  expect(await page.evaluate(() => window.calls.filter(c => c[0] === 'speak').length)).toBe(1);
+});
+
+test('drag squishes the jelly without starting the microphone; right-click exposes controls', async ({ page }) => {
+  await page.goto('/');
+  const jelly = page.locator('.jelly-button');
+  const before = await jelly.boundingBox();
+  await page.mouse.move(before.x + 80, before.y + 90);
+  await page.mouse.down();
+  await page.mouse.move(before.x + 200, before.y + 140, { steps: 8 });
+  await expect(page.locator('.jelly-space')).toHaveClass(/dragging/);
+  await page.mouse.up();
+  await expect(page.locator('.jelly-space')).not.toHaveClass(/dragging/);
+  expect((await jelly.boundingBox()).x).toBeGreaterThan(before.x + 100);
+  await expect(jelly).toHaveAccessibleName('Start listening');
+  await jelly.click({ button: 'right' });
+  await expect(page.getByRole('menu')).toBeVisible();
+  await page.keyboard.press('End');
+  await expect(page.getByRole('menuitem', { name: 'Owner controls' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('menu')).toHaveCount(0);
+  await page.reload();
+  await expect(jelly).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Welcome to JARVIS' })).toHaveCount(0);
 });

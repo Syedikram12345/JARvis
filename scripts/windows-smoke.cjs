@@ -7,6 +7,18 @@ const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { _electron: electron } = require('@playwright/test');
 
+async function waitForOnboarding(userData) {
+  const settingsPath = path.join(userData, 'settings.json');
+  const deadline = Date.now() + 15_000;
+  while (Date.now() < deadline) {
+    try {
+      if (JSON.parse(await fs.readFile(settingsPath, 'utf8')).onboardingComplete === true) return;
+    } catch {}
+    await new Promise(resolve => setTimeout(resolve, 200));
+  }
+  throw new Error('Desktop did not persist onboarding completion.');
+}
+
 async function main() {
   if (process.platform !== 'win32') {
     console.log('Windows native smoke requires Windows; not executed on this platform.');
@@ -36,9 +48,25 @@ async function main() {
     assert.equal(status.desktop, true);
     assert.equal(status.platform, 'win32');
     assert.equal(typeof status.speechAvailable, 'boolean');
+    assert.match(status.settings.preferredName, /^.{1,40}$/);
+    assert.equal(status.settings.onboardingComplete, false);
+    assert.equal(typeof status.installerNameProvided, 'boolean');
     assert.ok(Array.isArray(status.voices));
+    assert.equal(await page.evaluate(() => ['showMenu', 'beginDrag', 'endDrag', 'setPanel', 'onNavigate'].every(name => typeof window.jarvis[name] === 'function')), true);
+    await page.evaluate(() => window.jarvis.beginDrag());
+    await page.evaluate(() => window.jarvis.endDrag());
+    if (!status.settings.onboardingComplete && !status.installerNameProvided) {
+      await page.locator('#welcome-name').waitFor({ state: 'visible' });
+      await page.evaluate(() => window.jarvis.saveSettings({ volume: 0 }));
+      await page.locator('#welcome-name').fill('Smoke test');
+      await page.getByRole('button', { name: /make yourself at home/i }).click();
+    }
+    await waitForOnboarding(userData);
+    await page.evaluate(() => window.jarvis.setPanel('none'));
+    const compactSize = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getSize());
+    assert.deepEqual(compactSize, [160, 180]);
     assert.equal((await page.evaluate(() => window.jarvis.execute('What time is it?'))).confirmation, undefined);
-    await page.evaluate(() => window.jarvis.saveSettings({ allowApps: false, color: '#7bd9b1' }));
+    await page.evaluate(() => window.jarvis.saveSettings({ allowApps: false, color: '#7bd9b1', preferredName: 'Ada', onboardingComplete: true }));
     const denied = await page.evaluate(() => window.jarvis.execute('Open calculator'));
     assert.equal(denied.confirmation, undefined);
     await page.evaluate(() => window.jarvis.saveSettings({ allowApps: true }));
@@ -54,13 +82,22 @@ async function main() {
       return events;
     });
     assert.deepEqual(echoedNavigation, [], 'Renderer panel changes must not echo into the navigation listener');
+    const settingsSize = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getSize());
+    assert.deepEqual(settingsSize, [420, 620]);
+    await page.evaluate(() => window.jarvis.setPanel('command'));
+    const commandSize = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getSize());
+    assert.deepEqual(commandSize, [360, 400]);
+    await page.evaluate(() => window.jarvis.setPanel('listen'));
+    const listenSize = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getSize());
+    assert.deepEqual(listenSize, [160, 180]);
+    await page.evaluate(() => window.jarvis.setPanel('none'));
     const windowState = await app.evaluate(({ BrowserWindow }) => {
       const win = BrowserWindow.getAllWindows()[0];
       return { alwaysOnTop: win.isAlwaysOnTop(), visible: win.isVisible(), size: win.getSize() };
     });
     assert.equal(windowState.alwaysOnTop, true);
     assert.equal(windowState.visible, true);
-    assert.ok(windowState.size[0] >= 400);
+    assert.deepEqual(windowState.size, [160, 180]);
     console.log('Windows Electron smoke passed: bridge, speech probe, local settings, policies, cancellation, and floating window.');
     console.log('Physical microphone and audible voice were not tested.');
   } finally {
