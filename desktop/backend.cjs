@@ -3,7 +3,7 @@
 const DEFAULT_SETTINGS = Object.freeze({
   color: '#9c92ff', voice: '', rate: 0, volume: 80, alwaysOnTop: true,
   model: '', allowApps: true, allowWeb: true, allowClipboard: true,
-  allowNotes: true,
+  allowNotes: true, preferredName: 'Boss', onboardingComplete: false,
 });
 const path = require('node:path');
 const { fileURLToPath } = require('node:url');
@@ -56,6 +56,12 @@ function validateSettings(partial, current = DEFAULT_SETTINGS) {
       if (!Number.isInteger(value) || value < 0 || value > 100) throw new Error('Speech volume must be between 0 and 100.');
     } else if (key === 'model') {
       if (typeof value !== 'string' || value.length > 128 || (value && !/^[A-Za-z0-9._:/-]+$/.test(value))) throw new Error('Local model name is invalid.');
+    } else if (key === 'preferredName') {
+      if (typeof value !== 'string' || value.trim().length < 1 || value.trim().length > 40 || /[\x00-\x1f\x7f]/.test(value)) throw new Error('Name must be 1–40 characters without control characters.');
+      next[key] = value.trim();
+      continue;
+    } else if (key === 'onboardingComplete') {
+      if (typeof value !== 'boolean') throw new Error('onboardingComplete must be true or false.');
     } else if (typeof value !== 'boolean') {
       throw new Error(`${key} must be true or false.`);
     }
