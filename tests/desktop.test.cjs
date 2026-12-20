@@ -15,7 +15,7 @@ const { compilerCandidates, assemblyCandidates, resolveAssembly, compilerArgumen
 
 test('offline settings default to no hosted model or API key and validate every native setting', () => {
   assert.deepEqual(DEFAULT_SETTINGS, {
-    color: '#9c92ff', voice: '', rate: 0, volume: 80, alwaysOnTop: true,
+    color: '#9c92ff', voice: '', speechEngine: 'auto', neuralVoice: 'af_heart', rate: 0, volume: 80, alwaysOnTop: true,
     model: '', allowApps: true, allowWeb: true, allowClipboard: true, allowNotes: true,
     preferredName: 'Boss', onboardingComplete: false,
   });
@@ -24,7 +24,7 @@ test('offline settings default to no hosted model or API key and validate every 
   });
   for (const value of [
     { color: 'purple' }, { voice: 'voice\nname' }, { rate: 11 }, { volume: -1 },
-    { model: 'model; arbitrary command' }, { allowWeb: 'yes' }, { preferredName: '' },
+    { speechEngine: 'cloud' }, { neuralVoice: '../voice' }, { model: 'model; arbitrary command' }, { allowWeb: 'yes' }, { preferredName: '' },
     { preferredName: 'x'.repeat(41) }, { preferredName: 'bad\nname' }, { onboardingComplete: 'yes' },
   ]) assert.throws(() => validateSettings(value), /invalid|between|hex|true or false|Name/);
   assert.equal(validateSettings({ preferredName: '  Ada  ' }).preferredName, 'Ada');
@@ -285,4 +285,13 @@ test('confirmation is expiring, single-use, and invalidated by a new command', a
   assert.deepEqual(manager.cancel(fourth.id), { message: 'Action canceled.' });
   assert.deepEqual(await manager.confirm(fourth.id, async () => 'ran'), { message: 'That confirmation expired or is no longer available.' });
   assert.deepEqual(manager.cancel(fourth.id), { message: 'That action is no longer pending.' });
+});
+
+
+test('local model proposals remain pending actions instead of being executed', async () => {
+  let notes = 0;
+  const proposal = { message: 'Please confirm the note.', action: { type: 'saveNote', text: 'Buy milk', label: 'Save note: Buy milk' } };
+  const engine = createCommandEngine({ saveNote: async () => { notes++; }, chat: async () => proposal });
+  assert.deepEqual(await engine.execute('Please remember I need milk'), proposal);
+  assert.equal(notes, 0);
 });

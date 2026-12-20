@@ -128,6 +128,7 @@ function createCommandEngine({ platform = process.platform, now = () => new Date
       try {
         const answer = await chat(text);
         if (typeof answer === 'string' && answer.trim()) return { message: answer.slice(0, 8000) };
+        if (answer && typeof answer.message === 'string') return answer;
       } catch {
         return { message: 'I could not reach the local model. Check that it is running and selected in settings.' };
       }
