@@ -418,7 +418,8 @@ function resizePanel(panel) {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   const size = Object.hasOwn(PANEL_SIZE, panel) ? PANEL_SIZE[panel] : null;
   if (!size) throw new Error('Unknown panel.');
-  mainWindow.setSize(...size);
+  // setBounds also updates Windows constraints for a non-resizable window.
+  mainWindow.setBounds({ ...mainWindow.getBounds(), width: size[0], height: size[1] });
   clampWindowToWorkArea();
 }
 
