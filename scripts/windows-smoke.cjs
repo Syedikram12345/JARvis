@@ -34,11 +34,32 @@ async function main() {
     await page.waitForFunction(() => Boolean(window.jarvis));
     const status = await page.evaluate(() => window.jarvis.getStatus());
     assert.equal(status.desktop, true);
+    const greeting = await page.evaluate(() => window.jarvis.execute('Hey Jarvis'));
+    assert.ok(greeting.message.length > 0);
+    assert.doesNotMatch(greeting.message, /could not reach|unavailable|install|error/i);
+    assert.equal(greeting.confirmation, undefined);
     assert.equal(status.platform, 'win32');
     assert.equal(typeof status.speechAvailable, 'boolean');
+    assert.match(status.settings.preferredName, /^.{1,40}$/);
+    assert.equal(status.settings.onboardingComplete, false);
+    assert.equal(typeof status.installerNameProvided, 'boolean');
     assert.ok(Array.isArray(status.voices));
+    assert.equal(await page.evaluate(() => ['showMenu', 'beginDrag', 'endDrag', 'setPanel', 'onNavigate'].every(name => typeof window.jarvis[name] === 'function')), true);
+    await page.evaluate(() => window.jarvis.beginDrag());
+    await page.evaluate(() => window.jarvis.endDrag());
+    if (!status.settings.onboardingComplete && !status.installerNameProvided) {
+      await page.locator('#welcome-name').waitFor({ state: 'visible' });
+      await page.evaluate(() => window.jarvis.saveSettings({ volume: 0 }));
+      await page.locator('#welcome-name').fill('Smoke test');
+      await page.getByRole('button', { name: /make yourself at home/i }).click();
+    }
+    await page.locator('.jelly-button').waitFor({ state: 'visible' });
+    assert.equal((await page.evaluate(() => window.jarvis.getStatus())).settings.onboardingComplete, true);
+    await page.evaluate(() => window.jarvis.setPanel('none'));
+    const compactSize = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getSize());
+    assert.deepEqual(compactSize, [160, 180]);
     assert.equal((await page.evaluate(() => window.jarvis.execute('What time is it?'))).confirmation, undefined);
-    await page.evaluate(() => window.jarvis.saveSettings({ allowApps: false, color: '#7bd9b1' }));
+    await page.evaluate(() => window.jarvis.saveSettings({ allowApps: false, color: '#7bd9b1', preferredName: 'Ada', onboardingComplete: true }));
     const denied = await page.evaluate(() => window.jarvis.execute('Open calculator'));
     assert.equal(denied.confirmation, undefined);
     await page.evaluate(() => window.jarvis.saveSettings({ allowApps: true }));
@@ -54,13 +75,22 @@ async function main() {
       return events;
     });
     assert.deepEqual(echoedNavigation, [], 'Renderer panel changes must not echo into the navigation listener');
+    const settingsSize = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getSize());
+    assert.deepEqual(settingsSize, [420, 620]);
+    await page.evaluate(() => window.jarvis.setPanel('command'));
+    const commandSize = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getSize());
+    assert.deepEqual(commandSize, [360, 400]);
+    await page.evaluate(() => window.jarvis.setPanel('listen'));
+    const listenSize = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getSize());
+    assert.deepEqual(listenSize, [160, 180]);
+    await page.evaluate(() => window.jarvis.setPanel('none'));
     const windowState = await app.evaluate(({ BrowserWindow }) => {
       const win = BrowserWindow.getAllWindows()[0];
       return { alwaysOnTop: win.isAlwaysOnTop(), visible: win.isVisible(), size: win.getSize() };
     });
     assert.equal(windowState.alwaysOnTop, true);
     assert.equal(windowState.visible, true);
-    assert.ok(windowState.size[0] >= 400);
+    assert.deepEqual(windowState.size, [160, 180]);
     console.log('Windows Electron smoke passed: bridge, speech probe, local settings, policies, cancellation, and floating window.');
     console.log('Physical microphone and audible voice were not tested.');
   } finally {

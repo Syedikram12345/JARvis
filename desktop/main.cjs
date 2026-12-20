@@ -1,7 +1,7 @@
 'use strict';
 
-const { app, BrowserWindow, clipboard, ipcMain, Menu, nativeImage, Tray, globalShortcut, shell } = require('electron');
-const { spawn } = require('node:child_process');
+const { app, BrowserWindow, clipboard, ipcMain, Menu, nativeImage, Tray, globalShortcut, shell, screen } = require('electron');
+const { spawn, execFileSync } = require('node:child_process');
 const { lookup } = require('node:dns/promises');
 const fs = require('node:fs/promises');
 const path = require('node:path');
@@ -9,20 +9,37 @@ const zlib = require('node:zlib');
 const { createCommandEngine, createConfirmationManager, buildAppCommand, isAllowedHttpsUrl, isPublicAddress } = require('./commands.cjs');
 const {
   DEFAULT_SETTINGS, validateSettings, speechArgs, makeSpeechEvent, createSerialQueue,
-  isExpectedFileUrl, isTrustedAudioPermission, speechExecutablePath: getSpeechExecutablePath,
+  isExpectedFileUrl, isTrustedAudioPermission, parseInstallerPreferredName,
+  speechExecutablePath: getSpeechExecutablePath,
 } = require('./backend.cjs');
+
+const { createConversation } = require('./conversation.cjs');
+const { createNeuralSpeech } = require('./neural-speech.cjs');
+const conversation = createConversation();
+const neuralSpeech = createNeuralSpeech();
 
 const MAX_SPEECH_TEXT = 2_000;
 const MAX_SPEECH_JSON = 5_000;
 let mainWindow;
+let startupSoundPlayed = false;
 let tray;
 let settings = { ...DEFAULT_SETTINGS };
 const settingsWriteQueue = createSerialQueue();
 let devOrigin = null;
 let confirmations;
+let replyGeneration = 0;
+let pendingConfirmationId = null;
 let engine;
 let listener;
 let speaking;
+let installerNameProvided = false;
+let dragTimer;
+let dragSession;
+
+const PANEL_SIZE = Object.freeze({
+  none: [160, 180], listen: [160, 180], response: [360, 400], command: [360, 400],
+  settings: [420, 620], admin: [420, 620], welcome: [420, 620],
+});
 
 function encodePng() {
   const width = 16;
@@ -116,6 +133,18 @@ async function loadSettings() {
   } catch {
     settings = { ...DEFAULT_SETTINGS };
   }
+  if (!settings.onboardingComplete && settings.preferredName === 'Boss' && process.platform === 'win32') {
+    try {
+      const output = execFileSync('reg.exe', ['query', 'HKCU\\Software\\JARVIS', '/v', 'PreferredName'], {
+        encoding: 'utf8', windowsHide: true, timeout: 2_000, stdio: ['ignore', 'pipe', 'ignore'],
+      });
+      const value = parseInstallerPreferredName(output);
+      if (value) {
+        settings = validateSettings({ preferredName: value }, settings);
+        installerNameProvided = true;
+      }
+    } catch { /* Portable installs have no installer preference. */ }
+  }
 }
 
 async function persistSettings(snapshot = settings) {
@@ -178,6 +207,7 @@ async function getStatus() {
     desktop: true,
     platform: process.platform,
     settings: { ...settings },
+    installerNameProvided,
     voices,
     speechAvailable: Boolean(recognition.ok),
     ...(!recognition.ok ? { speechError: typeof recognition.message === 'string' ? recognition.message : 'Windows speech recognition is unavailable.' } : {}),
@@ -186,8 +216,10 @@ async function getStatus() {
 
 function saveSettings(partial) {
   return settingsWriteQueue.run(async () => {
-    settings = validateSettings(partial, settings);
-    confirmations.invalidate();
+    const next = validateSettings(partial, settings);
+    if (next.model !== settings.model || next.preferredName !== settings.preferredName) conversation.clear();
+    settings = next;
+    invalidateReply();
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setAlwaysOnTop(settings.alwaysOnTop);
     const snapshot = { ...settings };
     await persistSettings(snapshot);
@@ -195,47 +227,46 @@ function saveSettings(partial) {
   });
 }
 
-function chatWithLocalModel(text) {
-  if (!settings.model) return Promise.resolve(null);
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 30_000);
-  return fetch('http://127.0.0.1:11434/api/chat', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      model: settings.model,
-      stream: false,
-      messages: [
-        { role: 'system', content: 'You are a concise desktop assistant. You have no tools or access to this computer. Never claim you opened apps, changed files, sent messages, or performed other actions. Give instructions or information only.' },
-        { role: 'user', content: text },
-      ],
-    }),
-    signal: controller.signal,
-  }).then(async (response) => {
-    if (!response.ok) throw new Error('Local model request failed.');
-    const data = await response.json();
-    return typeof data.message?.content === 'string' ? data.message.content.slice(0, 8_000) : null;
-  }).finally(() => clearTimeout(timer));
+async function getAIStatus() {
+  const [chat, speech] = await Promise.all([conversation.status(settings), neuralSpeech.status()]);
+  return { chat, speech };
 }
 
 function initializeEngine() {
   confirmations = createConfirmationManager();
-  engine = createCommandEngine({ saveNote, chat: chatWithLocalModel });
+  engine = createCommandEngine({ saveNote, chat: text => conversation.chat(text, { ...settings }) });
+}
+
+function invalidateReply() {
+  replyGeneration++;
+  conversation.cancel();
+  conversation.recordOutcome('The proposed action was canceled.');
+  pendingConfirmationId = null;
+  confirmations?.invalidate();
 }
 
 async function execute(text) {
-  confirmations.invalidate();
+  invalidateReply();
+  const generation = replyGeneration;
   const result = await engine.execute(text);
+  if (generation !== replyGeneration) return { message: 'Reply canceled.' };
   if (!result.action) return result;
   const { type } = result.action;
+  if (type === 'saveNote' && !settings.allowNotes) return { message: 'Notes are disabled in settings.' };
   if (type === 'copy' && !settings.allowClipboard) return { message: 'Clipboard actions are disabled in settings.' };
   if (type === 'openApp' && !settings.allowApps) return { message: 'App launching is disabled in settings.' };
   if (type === 'openUrl' && !settings.allowWeb) return { message: 'Website actions are disabled in settings.' };
   const confirmation = confirmations.offer(result.action, result.action.label);
+  pendingConfirmationId = confirmation.id;
   return { message: result.message, confirmation };
 }
 
 async function runAction(action) {
+  if (action.type === 'saveNote') {
+    if (typeof action.text !== 'string' || !action.text.trim() || action.text.length > 4_000) throw new Error('Invalid note.');
+    await saveNote(action.text);
+    return 'Note saved on this computer.';
+  }
   if (action.type === 'copy') {
     if (!settings.allowClipboard || typeof action.text !== 'string' || action.text.length > 2_000) throw new Error('Clipboard policy changed.');
     clipboard.writeText(action.text);
@@ -265,6 +296,13 @@ function stopListening() {
     if (!processToStop.killed) processToStop.kill();
   }
   emitSpeech({ type: 'stopped' });
+}
+
+function stopVoiceAndDrag() {
+  invalidateReply();
+  stopListening();
+  stopSpeaking();
+  endDrag();
 }
 
 function startListening() {
@@ -327,6 +365,7 @@ function startListening() {
 }
 
 function stopSpeaking() {
+  neuralSpeech.cancel();
   if (speaking && !speaking.killed) speaking.kill();
   speaking = null;
 }
@@ -343,7 +382,15 @@ async function speak(request) {
     const payload = JSON.stringify({ type: 'speak', text: request.text, voice: checked.voice, rate: checked.rate, volume: checked.volume });
     if (payload.length > MAX_SPEECH_JSON) return { ok: false, message: 'Speech request is too large.' };
     stopSpeaking();
-    if (process.platform !== 'win32') return { ok: false, message: 'Offline speech synthesis is supported on Windows only.' };
+    if (!checked.volume) return { ok: true };
+    if (settings.speechEngine !== 'windows') {
+      try { return await neuralSpeech.synthesize({ text: request.text, voice: settings.neuralVoice, rate: checked.rate }); }
+      catch (error) {
+        if (error.name === 'AbortError') return { ok: true, canceled: true };
+        if (settings.speechEngine === 'neural') return { ok: false, message: error.message };
+      }
+    }
+    if (process.platform !== 'win32') return { ok: false, message: 'Start local Kokoro for neural speech, or use Windows for the built-in voice.' };
     const child = spawn(speechExecutablePath(), speechArgs('speak'), { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
     speaking = child;
     const result = await new Promise((resolve) => {
@@ -380,33 +427,91 @@ async function speak(request) {
 
 function navigate(panel) {
   if (!mainWindow || mainWindow.isDestroyed()) return;
-  if (!['none', 'settings', 'admin', 'listen', 'hide'].includes(panel)) throw new Error('Unknown panel.');
+  if (!Object.hasOwn(PANEL_SIZE, panel) && panel !== 'hide') throw new Error('Unknown panel.');
+  if (panel === 'hide') return hideWindow();
   resizePanel(panel);
   mainWindow.webContents.send('jarvis:navigate', panel);
 }
 
 function resizePanel(panel) {
   if (!mainWindow || mainWindow.isDestroyed()) return;
-  if (!['none', 'settings', 'admin', 'listen', 'hide'].includes(panel)) throw new Error('Unknown panel.');
-  const expanded = panel === 'settings' || panel === 'admin';
-  mainWindow.setSize(expanded ? 470 : 330, expanded ? 680 : 400);
+  const size = Object.hasOwn(PANEL_SIZE, panel) ? PANEL_SIZE[panel] : null;
+  if (!size) throw new Error('Unknown panel.');
+  // setBounds also updates Windows constraints for a non-resizable window.
+  mainWindow.setBounds({ ...mainWindow.getBounds(), width: size[0], height: size[1] });
+  clampWindowToWorkArea();
 }
 
 function showWindow(panel = 'none') {
   if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (panel === 'none' && !settings.onboardingComplete) panel = 'welcome';
   mainWindow.show();
   mainWindow.focus();
   navigate(panel);
 }
 
+function clampWindowToWorkArea(position = mainWindow?.getPosition()) {
+  if (!mainWindow || mainWindow.isDestroyed() || !position) return;
+  const [x, y] = position;
+  const display = screen.getDisplayMatching({ x, y, width: 1, height: 1 });
+  const { x: left, y: top, width, height } = display.workArea;
+  const [windowWidth, windowHeight] = mainWindow.getSize();
+  mainWindow.setPosition(
+    Math.min(Math.max(x, left), left + Math.max(0, width - windowWidth)),
+    Math.min(Math.max(y, top), top + Math.max(0, height - windowHeight)),
+  );
+}
+
+function beginDrag() {
+  if (!mainWindow || mainWindow.isDestroyed() || dragSession) return { ok: false };
+  const cursor = screen.getCursorScreenPoint();
+  const [x, y] = mainWindow.getPosition();
+  dragSession = { offsetX: cursor.x - x, offsetY: cursor.y - y };
+  let ticks = 0;
+  dragTimer = setInterval(() => {
+    if (!dragSession || !mainWindow || mainWindow.isDestroyed() || ticks++ > 900) return endDrag();
+    const point = screen.getCursorScreenPoint();
+    clampWindowToWorkArea([point.x - dragSession.offsetX, point.y - dragSession.offsetY]);
+  }, 16);
+  return { ok: true };
+}
+
+function endDrag() {
+  if (dragTimer) clearInterval(dragTimer);
+  dragTimer = null;
+  dragSession = null;
+  return { ok: true };
+}
+
+function hideWindow() {
+  stopVoiceAndDrag();
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.hide();
+  return { ok: true };
+}
+
+function showContextMenu() {
+  if (!mainWindow || mainWindow.isDestroyed()) return { ok: false };
+  Menu.buildFromTemplate([
+    { label: 'Listen', click: () => showWindow('listen') },
+    { label: 'Open chat', click: () => showWindow('command') },
+    { type: 'separator' },
+    { label: 'Settings', click: () => showWindow('settings') },
+    { label: 'Owner controls', click: () => showWindow('admin') },
+    { type: 'separator' },
+    { label: 'Hide', click: hideWindow },
+    { label: 'Quit', click: () => app.quit() },
+  ]).popup({ window: mainWindow });
+  return { ok: true };
+}
+
 function createWindow() {
   mainWindow = new BrowserWindow({
-    width: 330,
-    height: 400,
-    minWidth: 330,
-    minHeight: 400,
-    maxWidth: 470,
-    maxHeight: 680,
+    width: 160,
+    height: 180,
+    minWidth: 160,
+    minHeight: 180,
+    maxWidth: 420,
+    maxHeight: 620,
     frame: false,
     transparent: true,
     resizable: false,
@@ -455,7 +560,16 @@ function createWindow() {
       if (!isTrustedUrl(target)) event.preventDefault();
     } catch { event.preventDefault(); }
   });
-  mainWindow.once('ready-to-show', () => mainWindow && showWindow('none'));
+  mainWindow.once('ready-to-show', () => {
+    if (!mainWindow) return;
+    clampWindowToWorkArea();
+    mainWindow.show();
+    if (!startupSoundPlayed) {
+      startupSoundPlayed = true;
+      shell.beep();
+    }
+    mainWindow.focus();
+  });
   if (process.env.JARVIS_DEV_URL) mainWindow.loadURL(process.env.JARVIS_DEV_URL);
   else mainWindow.loadFile(path.join(app.getAppPath(), 'dist', 'index.html'));
   mainWindow.on('closed', () => { mainWindow = null; });
@@ -479,14 +593,36 @@ function registerIpc() {
   trustedHandler('jarvis:get-status', getStatus);
   trustedHandler('jarvis:save-settings', saveSettings);
   trustedHandler('jarvis:execute', execute);
-  trustedHandler('jarvis:confirm', (id) => confirmations.confirm(id, runAction));
-  trustedHandler('jarvis:cancel', (id) => confirmations.cancel(id));
+  trustedHandler('jarvis:confirm', async (id) => {
+    const generation = replyGeneration;
+    const matches = id === pendingConfirmationId;
+    if (matches) pendingConfirmationId = null;
+    const result = await confirmations.confirm(id, runAction);
+    if (matches && generation === replyGeneration) conversation.recordOutcome(result.message);
+    return result;
+  });
+  trustedHandler('jarvis:cancel', (id) => {
+    const matches = id === pendingConfirmationId;
+    const result = confirmations.cancel(id);
+    if (matches) { pendingConfirmationId = null; conversation.recordOutcome(result.message); }
+    return result;
+  });
+  trustedHandler('jarvis:ai-status', getAIStatus);
+  trustedHandler('jarvis:clear-conversation', () => {
+    invalidateReply(); conversation.clear(); return { ok: true };
+  });
+  trustedHandler('jarvis:cancel-reply', () => {
+    invalidateReply(); return { ok: true };
+  });
   trustedHandler('jarvis:start-listening', startListening);
   trustedHandler('jarvis:stop-listening', () => { stopListening(); return { ok: true }; });
   trustedHandler('jarvis:speak', speak);
   trustedHandler('jarvis:stop-speaking', () => { stopSpeaking(); return { ok: true }; });
   trustedHandler('jarvis:set-panel', resizePanel);
-  trustedHandler('jarvis:hide', () => { if (mainWindow) mainWindow.hide(); return { ok: true }; });
+  trustedHandler('jarvis:show-menu', showContextMenu);
+  trustedHandler('jarvis:begin-drag', beginDrag);
+  trustedHandler('jarvis:end-drag', endDrag);
+  trustedHandler('jarvis:hide', hideWindow);
   trustedHandler('jarvis:quit', () => { app.quit(); return { ok: true }; });
 }
 
@@ -497,18 +633,17 @@ app.whenReady().then(async () => {
   createWindow();
   createTray();
   registerIpc();
-  globalShortcut.register('Control+Shift+J', () => {
-    if (!mainWindow) return;
-    if (mainWindow.isVisible()) mainWindow.hide(); else showWindow('none');
-  });
+  globalShortcut.register('Control+Shift+J', () => mainWindow?.isVisible() ? hideWindow() : showWindow('none'));
+  globalShortcut.register('Control+Shift+L', () => showWindow('listen'));
+  globalShortcut.register('Control+Shift+S', () => showWindow('settings'));
+  globalShortcut.register('Control+Shift+T', () => showWindow('command'));
 }).catch((error) => {
   console.error(error.message);
   app.quit();
 });
 
 app.on('before-quit', () => {
-  stopListening();
-  stopSpeaking();
+  stopVoiceAndDrag();
   globalShortcut.unregisterAll();
   if (tray) tray.destroy();
 });

@@ -1,0 +1,334 @@
+'use strict';
+
+const {
+  isAllowedHttpsUrl,
+  MAX_NOTE_LENGTH = 4000,
+  MAX_COPY_LENGTH = 2000,
+} = require('./commands.cjs');
+
+const OLLAMA_BASE = 'http://127.0.0.1:11434';
+const MAX_HISTORY_TURNS = 12;
+const MAX_HISTORY_CHARS = 12000;
+const MAX_RESPONSE_CHARS = 128 * 1024;
+const REQUEST_TIMEOUT_MS = 90000;
+const ACTION_LIMITS = { note: MAX_NOTE_LENGTH, copy: MAX_COPY_LENGTH };
+const APP_NAMES = new Set(['calculator', 'text editor', 'browser']);
+
+function isRecord(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function stableSettings(settings = {}) {
+  return JSON.stringify({
+    model: typeof settings.model === 'string' ? settings.model.trim() : '',
+    preferredName: typeof settings.preferredName === 'string' ? settings.preferredName.trim() : '',
+    allowApps: settings.allowApps !== false,
+    allowWeb: settings.allowWeb !== false,
+    allowClipboard: settings.allowClipboard !== false,
+    allowNotes: settings.allowNotes !== false,
+  });
+}
+
+function cleanAction(value, settings) {
+  if (value === null) return null;
+  if (!isRecord(value) || typeof value.type !== 'string') throw new Error('The model returned an invalid action.');
+  const keys = Object.keys(value);
+  const rejectExtra = allowed => keys.some(key => !allowed.includes(key));
+  switch (value.type) {
+    case 'openApp':
+      if (rejectExtra(['type', 'app']) || !APP_NAMES.has(value.app) || settings.allowApps === false) throw new Error('The model returned an invalid or unavailable app action.');
+      return { type: value.type, app: value.app === 'text editor' ? 'textEditor' : value.app, label: `Open ${value.app}` };
+    case 'openUrl':
+      if (rejectExtra(['type', 'url']) || typeof value.url !== 'string' || !isAllowedHttpsUrl(value.url) || settings.allowWeb === false) throw new Error('The model returned an invalid or unavailable website action.');
+      return { type: value.type, url: value.url, label: `Open ${new URL(value.url).hostname}` };
+    case 'copy':
+      if (rejectExtra(['type', 'text']) || typeof value.text !== 'string' || !value.text.trim() || value.text.length > ACTION_LIMITS.copy || settings.allowClipboard === false) throw new Error('The model returned an invalid or unavailable copy action.');
+      return { type: value.type, text: value.text, label: actionLabel('Copy', value.text) };
+    case 'saveNote':
+      if (rejectExtra(['type', 'text']) || typeof value.text !== 'string' || !value.text.trim() || value.text.length > ACTION_LIMITS.note || settings.allowNotes === false) throw new Error('The model returned an invalid or unavailable note action.');
+      return { type: value.type, text: value.text, label: actionLabel('Save note', value.text) };
+    default:
+      throw new Error('The model returned an unsupported action.');
+  }
+}
+
+function actionLabel(verb, text) {
+  const preview = text.trim().replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').replace(/\s+/g, ' ');
+  const maxPreview = 100;
+  const bounded = preview.length > maxPreview ? `${preview.slice(0, maxPreview - 1)}…` : preview;
+  return `${verb}: “${bounded}”`;
+}
+
+async function readBoundedJson(response) {
+  if (response.body && typeof response.body.getReader === 'function') {
+    const reader = response.body.getReader();
+    const chunks = [];
+    let size = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > MAX_RESPONSE_CHARS) {
+          await reader.cancel();
+          throw new Error('The local model response was too large.');
+        }
+        chunks.push(Buffer.from(value));
+      }
+    } finally {
+      reader.releaseLock?.();
+    }
+    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  }
+  const raw = await response.text();
+  if (raw.length > MAX_RESPONSE_CHARS) throw new Error('The local model response was too large.');
+  return JSON.parse(raw);
+}
+
+function createConversation({
+  fetchImpl = globalThis.fetch,
+  now = () => new Date(),
+  timeoutMs = REQUEST_TIMEOUT_MS,
+} = {}) {
+  if (typeof fetchImpl !== 'function') throw new TypeError('A fetch implementation is required.');
+
+  let history = [];
+  let historyChars = 0;
+  let pendingChars = 0;
+  let generation = 0;
+  let settingsKey = null;
+  const activeControllers = new Set();
+  let serial = Promise.resolve();
+  const pendingActions = [];
+
+  function clearHistory() {
+    history = [];
+    historyChars = 0;
+    pendingActions.length = 0;
+    pendingChars = 0;
+  }
+
+  function invalidate() {
+    generation += 1;
+    for (const controller of activeControllers) controller.abort();
+  }
+
+  function clear() {
+    invalidate();
+    clearHistory();
+  }
+
+  function reset() {
+    settingsKey = null;
+    clear();
+  }
+
+  function cancel() {
+    invalidate();
+  }
+
+  async function request(path, options = {}) {
+    const controller = new AbortController();
+    activeControllers.add(controller);
+    const timer = setTimeout(() => controller.abort(new Error('The local model request timed out.')), timeoutMs);
+    let rejectAbort;
+    const aborted = new Promise((_, reject) => { rejectAbort = reject; });
+    const onAbort = () => rejectAbort(controller.signal.reason || new Error('The local model request was cancelled.'));
+    controller.signal.addEventListener('abort', onAbort, { once: true });
+    try {
+      const operation = (async () => {
+        const response = await fetchImpl(`${OLLAMA_BASE}${path}`, { ...options, signal: controller.signal, redirect: 'error' });
+        if (!response?.ok) {
+          let detail = '';
+          try {
+            const payload = await readBoundedJson(response);
+            if (typeof payload?.error === 'string') detail = payload.error.trim().slice(0, 500);
+          } catch {
+            // Keep the HTTP status useful even when the service sends a non-JSON error body.
+          }
+          if (response?.status === 404 && /model .+ not found/i.test(detail)) {
+            throw new Error('The selected local model is not installed. Choose an installed model in settings.');
+          }
+          if (response?.status === 404) {
+            throw new Error('Ollama responded, but the requested API endpoint was not found. Check the local Ollama version and try again.');
+          }
+          throw new Error(`The local model service returned HTTP ${response?.status || 'error'}${detail ? `: ${detail}` : '.'}`);
+        }
+        return readBoundedJson(response);
+      })();
+      return await Promise.race([operation, aborted]);
+    } catch (error) {
+      if (controller.signal.aborted) {
+        if (controller.signal.reason instanceof Error && controller.signal.reason.message.includes('timed out')) throw controller.signal.reason;
+        throw new Error('The conversation was reset or settings changed before the reply finished.');
+      }
+      if (error instanceof TypeError && /fetch|network/i.test(error.message)) {
+        throw new Error('Ollama is unavailable at 127.0.0.1:11434. Start the local Ollama service and try again.');
+      }
+      throw error;
+    } finally {
+      clearTimeout(timer);
+      controller.signal.removeEventListener('abort', onAbort);
+      activeControllers.delete(controller);
+    }
+  }
+
+  async function discoverModels() {
+    try {
+      const payload = await request('/api/tags');
+      const models = Array.isArray(payload?.models)
+        ? payload.models.map(model => model?.name).filter(name => typeof name === 'string' && name.trim())
+        : [];
+      return models;
+    } catch (error) {
+      if (error.message.startsWith('Ollama is unavailable')) throw error;
+      throw new Error(`Could not read installed models from Ollama: ${error.message}`);
+    }
+  }
+
+  async function status(settings = {}) {
+    const configured = typeof settings.model === 'string' ? settings.model.trim() : '';
+    try {
+      const models = await discoverModels();
+      const selectedModel = configured || models[0] || '';
+      const error = !models.length
+        ? 'No local Ollama models are installed. Install a model in Ollama, then try again.'
+        : configured && !models.includes(configured)
+          ? `The selected model “${configured}” is not installed in Ollama.`
+          : null;
+      return { available: true, models, selectedModel, ...(error ? { error } : {}) };
+    } catch (error) {
+      return { available: false, models: [], selectedModel: configured, error: error.message };
+    }
+  }
+
+  function systemPrompt(settings) {
+    const date = now();
+    const name = typeof settings.preferredName === 'string' && settings.preferredName.trim()
+      ? settings.preferredName.trim().slice(0, 80)
+      : '';
+    const capabilities = [
+      'You can have a natural, helpful conversation and answer questions using your knowledge.',
+      settings.allowApps !== false ? 'You may request opening only the approved Calculator, Text Editor, or Browser app.' : 'App launching is disabled.',
+      settings.allowWeb !== false ? 'You may request opening a public HTTPS website.' : 'Website opening is disabled.',
+      settings.allowClipboard !== false ? 'You may request copying text to the clipboard.' : 'Clipboard actions are disabled.',
+      settings.allowNotes !== false ? 'You may request saving a local note.' : 'Saving notes is disabled.',
+      'Every action requires the user’s confirmation. You cannot execute anything, run shell commands, control the computer, or perform background tasks.',
+    ].join(' ');
+    return [
+      `You are a warm, capable conversational voice assistant${name ? ` speaking with ${name}` : ''}.`,
+      `Current local date and time: ${date.toLocaleString()}. Use this for questions about today, date, or time.`,
+      capabilities,
+      'Speak naturally and directly, as in a real conversation. Be concise but not abrupt, use contractions where natural, and ask a brief clarifying question when needed. Remember the conversation context. Never claim an action is completed: return it as an action for confirmation instead. If no action is needed, action must be null.',
+      'Return only JSON matching the requested schema. The message is the spoken reply. For one requested action, use one action object; otherwise use null. Never invent a successful result for an action.',
+    ].join('\n');
+  }
+
+  function appendTurn(userText, assistantText) {
+    const turn = [{ role: 'user', content: userText }, { role: 'assistant', content: assistantText }];
+    history.push(...turn);
+    historyChars += userText.length + assistantText.length;
+    while (history.length > MAX_HISTORY_TURNS * 2 || historyChars > MAX_HISTORY_CHARS) {
+      const removedUser = history.shift();
+      const removedAssistant = history.shift();
+      historyChars -= (removedUser?.content.length || 0) + (removedAssistant?.content.length || 0);
+    }
+  }
+
+  function chat(text, settings = {}) {
+    const userText = typeof text === 'string' ? text.trim() : '';
+    if (!userText) return Promise.reject(new Error('Please say or type something to start the conversation.'));
+    if (userText.length > 8000) return Promise.reject(new Error('That message is too long. Please keep it under 8,000 characters.'));
+    const key = stableSettings(settings);
+    if (settingsKey !== null && settingsKey !== key) {
+      invalidate();
+      clearHistory();
+    }
+    settingsKey = key;
+    const requestGeneration = generation;
+
+    const run = async () => {
+      if (requestGeneration !== generation) throw new Error('The conversation was reset or settings changed before the reply finished.');
+      let model = typeof settings.model === 'string' ? settings.model.trim() : '';
+      if (!model) {
+        const models = await discoverModels();
+        if (requestGeneration !== generation) throw new Error('The conversation was reset or settings changed before the reply finished.');
+        model = models[0] || '';
+        if (!model) throw new Error('No local Ollama models are installed. Install a model in Ollama, then try again.');
+      }
+      const messages = [
+        { role: 'system', content: systemPrompt(settings) },
+        ...history,
+        { role: 'user', content: userText },
+      ];
+      const payload = await request('/api/chat', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          model,
+          stream: false,
+          format: {
+            type: 'object',
+            properties: {
+              message: { type: 'string' },
+              action: {
+                anyOf: [
+                  { type: 'null' },
+                  {
+                    type: 'object',
+                    properties: {
+                      type: { type: 'string', enum: ['openApp', 'openUrl', 'copy', 'saveNote'] },
+                      app: { type: 'string', enum: ['calculator', 'text editor', 'browser'] },
+                      url: { type: 'string' },
+                      text: { type: 'string' },
+                    },
+                    required: ['type'],
+                  },
+                ],
+              },
+            },
+            required: ['message', 'action'],
+          },
+          messages,
+        }),
+      });
+      if (requestGeneration !== generation) throw new Error('The conversation was reset or settings changed before the reply finished.');
+      let result;
+      try {
+        result = JSON.parse(payload?.message?.content || '');
+      } catch {
+        throw new Error('The local model returned an invalid conversational response.');
+      }
+      if (!isRecord(result) || typeof result.message !== 'string' || !result.message.trim() || result.message.length > 8000 || !Object.hasOwn(result, 'action')) {
+        throw new Error('The local model returned an invalid conversational response.');
+      }
+      const action = cleanAction(result.action, settings);
+      if (action) {
+        pendingActions.push({ userText });
+        pendingChars += userText.length;
+        while (pendingActions.length > MAX_HISTORY_TURNS || pendingChars > MAX_HISTORY_CHARS) {
+          pendingChars -= pendingActions.shift().userText.length;
+        }
+      }
+      else appendTurn(userText, result.message.trim());
+      return action ? { message: result.message.trim(), action } : { message: result.message.trim() };
+    };
+
+    const result = serial.then(run, run);
+    serial = result.catch(() => undefined);
+    return result;
+  }
+
+  function recordOutcome(message) {
+    if (typeof message !== 'string' || !message.trim()) return false;
+    const pending = pendingActions.shift();
+    if (!pending) return false;
+    pendingChars -= pending.userText.length;
+    appendTurn(pending.userText, message.trim().slice(0, 8000));
+    return true;
+  }
+
+  return { chat, status, clear, cancel, reset, recordOutcome };
+}
+
+module.exports = { createConversation, OLLAMA_BASE, ACTION_LIMITS };

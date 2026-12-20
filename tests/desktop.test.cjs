@@ -8,24 +8,36 @@ const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { buildAppCommand, createCommandEngine, createConfirmationManager, isAllowedHttpsUrl } = require('../desktop/commands.cjs');
 const {
-  DEFAULT_SETTINGS, validateSettings, speechArgs, makeSpeechEvent, createSerialQueue,
+  DEFAULT_SETTINGS, validateSettings, parseInstallerPreferredName, speechArgs, makeSpeechEvent, createSerialQueue,
   isExpectedFileUrl, isTrustedAudioPermission, speechExecutablePath,
 } = require('../desktop/backend.cjs');
 const { compilerCandidates, assemblyCandidates, resolveAssembly, compilerArguments, build } = require('../desktop/build-speech.cjs');
 
 test('offline settings default to no hosted model or API key and validate every native setting', () => {
   assert.deepEqual(DEFAULT_SETTINGS, {
-    color: '#9c92ff', voice: '', rate: 0, volume: 80, alwaysOnTop: true,
+    color: '#9c92ff', voice: '', speechEngine: 'auto', neuralVoice: 'af_heart', rate: 0, volume: 80, alwaysOnTop: true,
     model: '', allowApps: true, allowWeb: true, allowClipboard: true, allowNotes: true,
+    preferredName: 'Boss', onboardingComplete: false,
   });
   assert.deepEqual(validateSettings({ color: '#12abEF', model: 'llama3.2:latest', allowApps: false }), {
     ...DEFAULT_SETTINGS, color: '#12abEF', model: 'llama3.2:latest', allowApps: false,
   });
   for (const value of [
     { color: 'purple' }, { voice: 'voice\nname' }, { rate: 11 }, { volume: -1 },
-    { model: 'model; arbitrary command' }, { allowWeb: 'yes' },
-  ]) assert.throws(() => validateSettings(value), /invalid|between|hex|true or false/);
+    { speechEngine: 'cloud' }, { neuralVoice: '../voice' }, { model: 'model; arbitrary command' }, { allowWeb: 'yes' }, { preferredName: '' },
+    { preferredName: 'x'.repeat(41) }, { preferredName: 'bad\nname' }, { onboardingComplete: 'yes' },
+  ]) assert.throws(() => validateSettings(value), /invalid|between|hex|true or false|Name/);
+  assert.equal(validateSettings({ preferredName: '  Ada  ' }).preferredName, 'Ada');
   assert.deepEqual(validateSettings({ unrelated: 'ignored' }), { ...DEFAULT_SETTINGS });
+});
+
+test('installer registry names are trimmed and validated before first-run onboarding', () => {
+  const header = 'HKEY_CURRENT_USER\\Software\\JARVIS\r\n';
+  assert.equal(parseInstallerPreferredName(`${header}    PreferredName    REG_SZ    Ada Lovelace\r\n`), 'Ada Lovelace');
+  assert.equal(parseInstallerPreferredName(`${header}    PreferredName    REG_SZ    \r\n`), null);
+  assert.equal(parseInstallerPreferredName(`${header}    PreferredName    REG_SZ    bad\nname`), null);
+  assert.equal(parseInstallerPreferredName(`${header}    PreferredName    REG_SZ    ${'x'.repeat(41)}`), null);
+  assert.equal(parseInstallerPreferredName(null), null);
 });
 
 test('speech helper accepts only fixed operations and the recognizer check argument', () => {
@@ -121,6 +133,28 @@ test('renderer-originated panel updates resize without sending navigation events
   assert.match(source, /function navigate\(panel\)[\s\S]*?resizePanel\(panel\);[\s\S]*?send\('jarvis:navigate', panel\)/);
   assert.match(source, /\{ label: 'Listen', click: \(\) => showWindow\('listen'\) \}/);
   assert.doesNotMatch(source, /label: 'Listen',[^\n]*startListening\(\)/);
+  assert.match(source, /none: \[160, 180\]/);
+  assert.match(source, /listen: \[160, 180\]/);
+  assert.match(source, /settings: \[420, 620\]/);
+  assert.match(source, /command: \[360, 400\]/);
+  assert.match(source, /Control\+Shift\+L/);
+  assert.match(source, /Control\+Shift\+S/);
+  assert.match(source, /Control\+Shift\+T/);
+  assert.match(source, /clampWindowToWorkArea/);
+  assert.match(source, /trustedHandler\('jarvis:begin-drag', beginDrag\)/);
+  assert.match(source, /trustedHandler\('jarvis:show-menu', showContextMenu\)/);
+  assert.match(source, /if \(panel === 'none' && !settings\.onboardingComplete\) panel = 'welcome'/);
+  assert.match(source, /label: 'Open chat'/);
+  assert.match(source, /label: 'Owner controls'/);
+  assert.match(fs.readFileSync(path.join(__dirname, '../desktop/preload.cjs'), 'utf8'), /showMenu:.*jarvis:show-menu/);
+  const installerSource = fs.readFileSync(path.join(__dirname, '../desktop/installer.nsh'), 'utf8');
+  assert.match(installerSource, /IntCmp \$1 1 jarvisNameLengthValid jarvisNameTooShort jarvisNameLengthValid/);
+  assert.match(installerSource, /IntCmp \$1 40 jarvisNameValid jarvisNameValid jarvisNameTooLong/);
+  assert.doesNotMatch(installerSource, /CharToASCII/);
+  assert.match(installerSource, /WriteRegStr HKCU/);
+  assert.match(source, /installerNameProvided,/);
+  assert.match(source, /mainWindow\.once\('ready-to-show', \(\) => \{[\s\S]*?mainWindow\.show\(\);[\s\S]*?mainWindow\.focus\(\);[\s\S]*?\}\)/);
+  assert.doesNotMatch(source.match(/mainWindow\.once\('ready-to-show',[\s\S]*?\);/)?.[0] || '', /navigate\(|showWindow\(/);
 });
 
 test('speech JSON events are bounded and limited to the public event contract', () => {
@@ -194,9 +228,32 @@ test('routes bounded offline commands and exposes system details without executi
   assert.match((await engine.execute('tell me something else')).message, /Select a local model/);
 });
 
-test('local model failures do not fall back to a hosted API', async () => {
-  const engine = createCommandEngine({ chat: async () => { throw new Error('offline'); } });
-  assert.match((await engine.execute('explain something')).message, /local model/);
+test('answers greetings locally and strips a polite Jarvis address before routing', async () => {
+  const sent = [];
+  const engine = createCommandEngine({ chat: async text => { sent.push(text); return 'Sure, here is an answer.'; } });
+
+  assert.equal((await engine.execute('Hey Jarvis!')).message, "Hey! I'm here. What can I help you with?");
+  assert.equal((await engine.execute('Hey, Jarvis!')).message, "Hey! I'm here. What can I help you with?");
+  assert.equal((await engine.execute('Hi, Jarvis!')).message, "Hey! I'm here. What can I help you with?");
+  assert.equal((await engine.execute('hi')).message, "Hey! I'm here. What can I help you with?");
+  assert.equal(sent.length, 0);
+  assert.match((await engine.execute('Jarvis, what is the capital of France?')).message, /here is an answer/);
+  assert.deepEqual(sent, ['what is the capital of France?']);
+  assert.equal((await engine.execute('Hey Jarvis, open calculator')).action.type, 'openApp');
+  assert.equal((await engine.execute('Hey, Jarvis, open calculator')).action.type, 'openApp');
+});
+
+test('local model diagnostics stay actionable without falling back to a hosted API', async () => {
+  const diagnostics = [
+    ['Ollama is unavailable at 127.0.0.1:11434. Start the local Ollama service and try again.', /Start the local Ollama service/],
+    ['No local Ollama models are installed. Install a model in Ollama, then try again.', /Install a model in Ollama/],
+  ];
+  for (const [diagnostic, nextStep] of diagnostics) {
+    const engine = createCommandEngine({ chat: async () => { throw new Error(diagnostic); } });
+    const result = await engine.execute('explain something');
+    assert.match(result.message, new RegExp(diagnostic.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    assert.match(result.message, nextStep);
+  }
 });
 
 test('Windows app launch uses absolute System32 paths and fixed arguments', () => {
@@ -251,4 +308,23 @@ test('confirmation is expiring, single-use, and invalidated by a new command', a
   assert.deepEqual(manager.cancel(fourth.id), { message: 'Action canceled.' });
   assert.deepEqual(await manager.confirm(fourth.id, async () => 'ran'), { message: 'That confirmation expired or is no longer available.' });
   assert.deepEqual(manager.cancel(fourth.id), { message: 'That action is no longer pending.' });
+});
+
+
+test('local model proposals remain pending actions instead of being executed', async () => {
+  let notes = 0;
+  const proposal = { message: 'Please confirm the note.', action: { type: 'saveNote', text: 'Buy milk', label: 'Save note: Buy milk' } };
+  const engine = createCommandEngine({ saveNote: async () => { notes++; }, chat: async () => proposal });
+  assert.deepEqual(await engine.execute('Please remember I need milk'), proposal);
+  assert.equal(notes, 0);
+});
+
+
+test('a stale confirmation cannot discard a newer pending action', async () => {
+  let next = 0;
+  const manager = createConfirmationManager({ createId: () => String(++next) });
+  const old = manager.offer({ type: 'copy', text: 'old' }, 'Copy old');
+  const fresh = manager.offer({ type: 'copy', text: 'fresh' }, 'Copy fresh');
+  await manager.confirm(old.id, async () => { throw new Error('must not execute'); });
+  assert.deepEqual(await manager.confirm(fresh.id, async action => action.text), { message: 'fresh' });
 });

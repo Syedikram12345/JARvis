@@ -10,6 +10,9 @@ function subscribe(channel, callback) {
 }
 
 contextBridge.exposeInMainWorld('jarvis', Object.freeze({
+  getAIStatus: () => ipcRenderer.invoke('jarvis:ai-status'),
+  clearConversation: () => ipcRenderer.invoke('jarvis:clear-conversation'),
+  cancelReply: () => ipcRenderer.invoke('jarvis:cancel-reply'),
   getStatus: () => ipcRenderer.invoke('jarvis:get-status'),
   saveSettings: (settings) => ipcRenderer.invoke('jarvis:save-settings', settings),
   execute: (text) => ipcRenderer.invoke('jarvis:execute', text),
@@ -21,6 +24,9 @@ contextBridge.exposeInMainWorld('jarvis', Object.freeze({
   speak: (request) => ipcRenderer.invoke('jarvis:speak', request),
   stopSpeaking: () => ipcRenderer.invoke('jarvis:stop-speaking'),
   setPanel: (panel) => ipcRenderer.invoke('jarvis:set-panel', panel),
+  showMenu: () => ipcRenderer.invoke('jarvis:show-menu'),
+  beginDrag: () => ipcRenderer.invoke('jarvis:begin-drag'),
+  endDrag: () => ipcRenderer.invoke('jarvis:end-drag'),
   onNavigate: (callback) => subscribe('jarvis:navigate', callback),
   hide: () => ipcRenderer.invoke('jarvis:hide'),
   quit: () => ipcRenderer.invoke('jarvis:quit'),

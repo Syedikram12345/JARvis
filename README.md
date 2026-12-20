@@ -4,7 +4,7 @@ A small, transparent, jelly-like presence on your Windows desktop. No dashboard,
 
 ## Run it on Windows
 
-**Portable executable:** download `JARVIS-Windows-x64` from a successful **Build Windows companion** workflow run on this repository’s Actions page, extract it, and run `JARVIS-Portable-0.1.1.exe`. No installation is required. Builds are unsigned; verify the source and follow your device’s security policy. An installer is also included for users who prefer it.
+**Portable executable:** download `JARVIS-Windows-x64` from a successful **Build Windows companion** workflow run on this repository’s Actions page, extract it, and run `JARVIS-Portable-0.2.0.exe`. No installation is required. Builds are unsigned; verify the source and follow your device’s security policy. An installer is also included for users who prefer it.
 
 **From source:** install Node.js 22 or newer, download/clone this repository, and double-click `Start-JARVIS.cmd`. On first run it installs the locked npm dependencies, builds the interface, and launches the companion. This requires internet access for the initial dependency installation, but normal voice and basic commands do not.
 
@@ -19,7 +19,11 @@ npm run build
 npx electron .
 ```
 
-Click the jelly to listen. Drag the handle above it to move. Use the settings icon to customize it. The tray menu can show/hide JARVIS, open either settings panel, or quit. `Ctrl+Shift+J` shows or hides the companion. Listening does not start automatically.
+Only a small animated jelly stays on your desktop—no permanent toolbar or dashboard. Click it to listen, drag the jelly itself to move it (it stretches and settles as you drag), and right-click it for settings, typed commands, owner controls, hide, or quit. The tray menu provides the same controls.
+
+The installer asks what JARVIS should call you. On its first launch it says “Welcome, [name].” The portable version asks on first launch instead; “Boss” is the default. Change the name later in Settings. Your microphone stays off until requested.
+
+Keyboard shortcuts: **Ctrl+Shift+J** shows/hides JARVIS, **Ctrl+Shift+L** starts/stops listening, **Ctrl+Shift+S** opens settings, and **Ctrl+Shift+T** opens typed commands. **Escape** returns to just the jelly. Shortcuts work globally on Windows unless another application has claimed them; the tray and right-click menus remain available.
 
 ## Free, local voice
 
@@ -34,6 +38,8 @@ Windows speech recognition and speech synthesis use `System.Speech` through a sm
 If no recognizer is installed, the program shows a setup error instead of pretending it is listening. Recognition pauses during replies to avoid hearing itself. Say **stop listening** or click the microphone button to stop. Voice is not speaker authentication; turn it off around untrusted audio.
 
 The browser preview is different: it cannot access Windows speech APIs or operate your PC. It uses the browser’s speech-recognition service where supported; that service may require internet or be disabled. Embedded previews may also block microphone permission. Open the preview in its own browser tab or use the Windows companion. The microphone meter can distinguish blocked/no audio input from a failing browser speech service.
+
+The Windows app plays a short system sound when its window first opens (subject to Windows sound/volume settings). This does not turn on the microphone. “Hey Jarvis” is a greeting once listening is enabled, not an always-on background wake word.
 
 ## Settings
 
@@ -62,11 +68,26 @@ Cancel
 Stop listening
 ```
 
-Opening an app/site or changing the clipboard requires short-lived, single-use approval. Disabling a capability cancels pending approvals and prevents the underlying native action, not just its UI. Notes are appended immediately when explicitly requested and allowed; existing files are not overwritten.
+Opening an app/site or changing the clipboard requires short-lived, single-use approval. Disabling a capability cancels pending approvals and prevents the underlying native action, not just its UI. Notes also require confirmation and are appended locally; existing files are not overwritten.
 
 ## Optional local AI
 
-Basic commands work without a model. For general questions, independently install [Ollama](https://ollama.com/) and a model your PC can run, then enter that **already-installed model’s name** in Owner controls. JARVIS connects only to `http://127.0.0.1:11434`. It does not download models or install services for you. Model licenses and hardware requirements differ; you use your own RAM, compute, and electricity rather than a paid API. Model replies do not gain access to desktop tools.
+Basic commands and greetings such as “Hi, Jarvis” work without a model. General AI answers still need Ollama running with an installed model; the app reports connection, missing-model, and timeout problems separately. For contextual conversation:
+
+1. Install [Ollama for Windows](https://ollama.com/download/windows) and start it.
+2. Install a model your PC can run, for example `ollama pull qwen3:4b`. This initial download requires internet and disk space; performance depends on your RAM and CPU/GPU.
+3. In JARVIS **User settings → Conversation model**, select **Check connection**, then select the installed model. Automatic selection uses the first installed model.
+4. Click the jelly once to start listening. Voice replies stay on the jelly; chat does not pop open. Say “Jarvis, open chat” or choose **Open chat** from the right-click menu when you want text. You can approve a proposed action by saying “confirm” or reject it with “cancel.” Ask a question, then a follow-up such as “make that shorter.” **New conversation** clears the session memory; changing the model or name also resets it. Escape cancels a pending reply.
+
+JARVIS connects only to `http://127.0.0.1:11434`. Recent conversation stays in memory, not on disk, and is bounded rather than permanent memory. It does not install services or download models for you. Model licenses and hardware requirements differ; you use your own RAM, compute, and electricity rather than a paid API. Quality depends on the selected model and is not guaranteed to match ChatGPT. Local cold starts can exceed the reply timeout; warm the model in Ollama and retry if necessary.
+
+The model can propose opening an approved app or public HTTPS site, copying text, or saving a note. JARVIS validates the proposal, checks your permissions, and asks for confirmation before executing it. It cannot perform arbitrary “all tasks,” read your files, run generated code, or control other apps freely. Web searches open a browser; they do not give the model live browsing or page-reading capabilities.
+
+## Optional natural voice
+
+Built-in Windows speech remains available without extra services. For a more natural neural voice, separately install and run [Kokoro-FastAPI](https://github.com/remsky/Kokoro-FastAPI#readme) locally. Follow that project's current Windows CPU setup instructions (Python, Git, and `uv`; model download; `start-cpu.ps1`), then leave it running on `http://127.0.0.1:8880`.
+
+In JARVIS **User settings**, choose **Check connection**, select a **Neural voice**, and use **Test voice**. The default **Auto · neural when available, otherwise Windows** mode falls back to built-in Windows speech when the local service is unavailable; **Natural · local Kokoro** reports an error rather than silently falling back. **Built-in Windows voice** bypasses Kokoro. Volume, pace, and stop controls apply to neural playback too. Kokoro receives reply text only; generated WAV audio stays in memory. The initial service/model setup needs internet, but synthesis afterwards is local and requires no paid API key. Neither Ollama nor Kokoro is bundled in the Windows installer.
 
 ## Build and verify
 
@@ -84,7 +105,7 @@ npm run dist:win
 ## Privacy & boundaries
 
 - Microphone starts only when requested. The diagnostic stops after six seconds or when its panel closes.
-- Windows audio stays local. The optional Ollama connection is loopback-only. Web searches open the system browser only after confirmation.
+- Windows audio stays local. The optional Ollama and Kokoro connections are loopback-only. Web searches open the system browser only after confirmation.
 - Preferences and plaintext notes are in Electron’s per-user application-data directory. No cloud account is required.
 - Renderer sandboxing, context isolation, validated IPC, fixed executable paths, HTTPS validation, and single-use approvals remain enforced.
 - No arbitrary shell, purchases, deletion, hidden remote management, full mouse/keyboard automation, background wake word, or unrestricted computer control.

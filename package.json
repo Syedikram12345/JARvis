@@ -1,6 +1,6 @@
 {
   "name": "jarvis-desktop",
-  "version": "0.1.1",
+  "version": "0.3.1",
   "private": true,
   "description": "A free, local-first floating voice companion for Windows",
   "author": "JARVIS contributors",
@@ -53,7 +53,8 @@
       "oneClick": false,
       "perMachine": false,
       "allowToChangeInstallationDirectory": true,
-      "createDesktopShortcut": true
+      "createDesktopShortcut": true,
+      "include": "desktop/installer.nsh"
     },
     "portable": {
       "artifactName": "JARVIS-Portable-${version}.exe"

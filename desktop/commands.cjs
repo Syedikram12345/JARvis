@@ -55,13 +55,22 @@ function isAllowedHttpsUrl(value) {
   return true;
 }
 
+function stripJarvisAddress(text) {
+  return text.replace(/^(?:(?:hey|hi|hello)(?:\s*,\s*|\s+))?jarvis\b(?:\s*[,!:—-]\s*|\s+)(?:please\s+)?/i, '').trim();
+}
+
 function createCommandEngine({ platform = process.platform, now = () => new Date(), saveNote = async () => {}, chat = async () => null } = {}) {
   return {
     async execute(input) {
       if (typeof input !== 'string' || !input.trim() || input.length > MAX_COMMAND_LENGTH) {
         return { message: 'Please say a command up to 5,000 characters long.' };
       }
-      const text = input.trim();
+      const original = input.trim();
+      const normalizedOriginal = original.toLowerCase().replace(/[.!?]+$/, '').trim();
+      if (/^(?:(?:hey|hi|hello)(?:\s+there)?|(?:hey|hi|hello)(?:\s*,\s*|\s+)jarvis|jarvis),?$/.test(normalizedOriginal)) {
+        return { message: "Hey! I'm here. What can I help you with?" };
+      }
+      const text = stripJarvisAddress(original);
       const normalized = text.toLowerCase().replace(/[.!?]+$/, '').trim();
 
       if (/^(help|what can you do|commands)$/.test(normalized)) {
@@ -122,14 +131,17 @@ function createCommandEngine({ platform = process.platform, now = () => new Date
         if (isAllowedHttpsUrl(target)) {
           return { message: 'I can open that website after you confirm.', action: { type: 'openUrl', url: target, label: `Open ${new URL(target).hostname}` } };
         }
-        return { message: 'I can only open approved apps or public HTTPS websites.' };
+        if (/^[a-z][a-z0-9+.-]*:/i.test(target)) return { message: 'I can only open approved apps or public HTTPS websites.' };
+        // Natural app/site requests are interpreted by the local model below.
       }
 
       try {
         const answer = await chat(text);
         if (typeof answer === 'string' && answer.trim()) return { message: answer.slice(0, 8000) };
-      } catch {
-        return { message: 'I could not reach the local model. Check that it is running and selected in settings.' };
+        if (answer && typeof answer.message === 'string') return answer;
+      } catch (error) {
+        const message = typeof error?.message === 'string' ? error.message.trim() : '';
+        return { message: message ? message.slice(0, 8000) : 'I could not get a reply from the local model. Check that it is running and selected in settings.' };
       }
       return { message: 'I can help with time, date, system info, notes, approved apps, websites, web searches, and copying text. Select a local model to ask other questions.' };
     },
@@ -170,10 +182,10 @@ function createConfirmationManager({ now = Date.now, createId = randomUUID, ttlM
     },
     async confirm(id, runAction) {
       const selected = pending;
-      pending = null;
       if (!selected || typeof id !== 'string' || selected.id !== id || selected.expiresAt <= now()) {
         return { message: 'That confirmation expired or is no longer available.' };
       }
+      pending = null;
       try {
         return { message: await runAction(selected.action) };
       } catch {

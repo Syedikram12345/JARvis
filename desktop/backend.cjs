@@ -1,9 +1,9 @@
 'use strict';
 
 const DEFAULT_SETTINGS = Object.freeze({
-  color: '#9c92ff', voice: '', rate: 0, volume: 80, alwaysOnTop: true,
+  color: '#9c92ff', voice: '', speechEngine: 'auto', neuralVoice: 'af_heart', rate: 0, volume: 80, alwaysOnTop: true,
   model: '', allowApps: true, allowWeb: true, allowClipboard: true,
-  allowNotes: true,
+  allowNotes: true, preferredName: 'Boss', onboardingComplete: false,
 });
 const path = require('node:path');
 const { fileURLToPath } = require('node:url');
@@ -48,6 +48,10 @@ function validateSettings(partial, current = DEFAULT_SETTINGS) {
     if (!(key in DEFAULT_SETTINGS)) continue;
     if (key === 'color') {
       if (typeof value !== 'string' || !/^#[0-9a-f]{6}$/i.test(value)) throw new Error('Color must be a six-digit hex value.');
+    } else if (key === 'speechEngine') {
+      if (!['auto', 'windows', 'neural'].includes(value)) throw new Error('Speech engine is invalid.');
+    } else if (key === 'neuralVoice') {
+      if (typeof value !== 'string' || !/^[a-z][a-z0-9_]{0,79}$/.test(value)) throw new Error('Neural voice is invalid.');
     } else if (key === 'voice') {
       if (typeof value !== 'string' || value.length > 256 || /[\r\n\0]/.test(value)) throw new Error('Voice name is invalid.');
     } else if (key === 'rate') {
@@ -56,12 +60,28 @@ function validateSettings(partial, current = DEFAULT_SETTINGS) {
       if (!Number.isInteger(value) || value < 0 || value > 100) throw new Error('Speech volume must be between 0 and 100.');
     } else if (key === 'model') {
       if (typeof value !== 'string' || value.length > 128 || (value && !/^[A-Za-z0-9._:/-]+$/.test(value))) throw new Error('Local model name is invalid.');
+    } else if (key === 'preferredName') {
+      if (typeof value !== 'string' || value.trim().length < 1 || value.trim().length > 40 || /[\x00-\x1f\x7f]/.test(value)) throw new Error('Name must be 1–40 characters without control characters.');
+      next[key] = value.trim();
+      continue;
+    } else if (key === 'onboardingComplete') {
+      if (typeof value !== 'boolean') throw new Error('onboardingComplete must be true or false.');
     } else if (typeof value !== 'boolean') {
       throw new Error(`${key} must be true or false.`);
     }
     next[key] = value;
   }
   return next;
+}
+
+function parseInstallerPreferredName(output) {
+  if (typeof output !== 'string') return null;
+  const lines = output.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  if (lines.length !== 2) return null;
+  const value = lines[1].match(/^PreferredName\s+REG_SZ\s+(.*)$/i)?.[1]?.trim();
+  if (!value) return null;
+  try { return validateSettings({ preferredName: value }).preferredName; }
+  catch { return null; }
 }
 
 function speechArgs(operation, extra = []) {
@@ -100,6 +120,7 @@ function createSerialQueue() {
 module.exports = {
   DEFAULT_SETTINGS,
   validateSettings,
+  parseInstallerPreferredName,
   speechArgs,
   makeSpeechEvent,
   createSerialQueue,
