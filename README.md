@@ -4,7 +4,7 @@ A small, transparent, jelly-like presence on your Windows desktop. No dashboard,
 
 ## Run it on Windows
 
-**Portable executable:** download `JARVIS-Windows-x64` from a successful **Build Windows companion** workflow run on this repository’s Actions page, extract it, and run `JARVIS-Portable-0.1.0.exe`. No installation is required. Builds are unsigned; verify the source and follow your device’s security policy. An installer is also included for users who prefer it.
+**Portable executable:** download `JARVIS-Windows-x64` from a successful **Build Windows companion** workflow run on this repository’s Actions page, extract it, and run `JARVIS-Portable-0.1.1.exe`. No installation is required. Builds are unsigned; verify the source and follow your device’s security policy. An installer is also included for users who prefer it.
 
 **From source:** install Node.js 22 or newer, download/clone this repository, and double-click `Start-JARVIS.cmd`. On first run it installs the locked npm dependencies, builds the interface, and launches the companion. This requires internet access for the initial dependency installation, but normal voice and basic commands do not.
 
@@ -23,7 +23,7 @@ Click the jelly to listen. Drag the handle above it to move. Use the settings ic
 
 ## Free, local voice
 
-Windows speech recognition and speech synthesis use `System.Speech` through a small bundled .NET Framework helper. The helper is compiled from the source in this repository using the Windows .NET Framework compiler; it does not change PowerShell execution policy. There is no cloud transcription, no key, and no per-request charge. JARVIS uses installed Windows SAPI voices; quality and available languages depend on your computer. It does not promise a paid neural-voice service’s sound quality.
+Windows speech recognition and speech synthesis use `System.Speech` through a small bundled .NET Framework helper. The helper is compiled from the source in this repository using the Windows .NET Framework compiler; it does not change PowerShell execution policy. There is no cloud transcription, no key, and no per-request charge. JARVIS uses installed Windows SAPI voices; quality and available languages depend on your computer. It does not promise a paid neural-voice service’s sound quality. Recognition prefers your Windows culture, then another installed dialect of the same language, then an installed English recognizer. For example, an en-IN computer with only en-US speech installed uses en-US without changing Windows settings.
 
 1. In **Windows Settings → System → Sound**, select your default microphone and check its input level.
 2. In **Privacy & security → Microphone**, allow desktop applications to access the microphone.

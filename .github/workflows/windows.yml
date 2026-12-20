@@ -21,6 +21,7 @@ jobs:
       - run: npm run test:ui
       - run: npm run build
       - run: npm run build:speech
+      - run: node scripts/test-speech-selection.cjs
       - run: node scripts/windows-smoke.cjs
       - run: npm run dist:win -- --publish never
         env:
