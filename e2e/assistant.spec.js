@@ -2,6 +2,8 @@ import { test, expect } from '@playwright/test';
 const defaults = {
   color: '#9c92ff',
   voice: '',
+  speechEngine: 'auto',
+  neuralVoice: 'af_heart',
   rate: 0,
   volume: 0,
   alwaysOnTop: true,
@@ -206,6 +208,9 @@ async function desktopMock(page, initial = defaults, installerNameProvided = fal
           voices: []
         };
       },
+      getAIStatus: async () => ({ chat: { available: true, models: ['qwen3:4b'], selectedModel: 'qwen3:4b' }, speech: { available: true, voices: ['af_heart', 'am_adam'] } }),
+      clearConversation: async () => window.calls.push(['clearConversation']),
+      cancelReply: async () => window.calls.push(['cancelReply']),
       setPanel: async () => {},
       beginDrag: async () => window.calls.push(['beginDrag']),
       endDrag: async () => window.calls.push(['endDrag']),

@@ -48,6 +48,10 @@ function validateSettings(partial, current = DEFAULT_SETTINGS) {
     if (!(key in DEFAULT_SETTINGS)) continue;
     if (key === 'color') {
       if (typeof value !== 'string' || !/^#[0-9a-f]{6}$/i.test(value)) throw new Error('Color must be a six-digit hex value.');
+    } else if (key === 'speechEngine') {
+      if (!['auto', 'windows', 'neural'].includes(value)) throw new Error('Speech engine is invalid.');
+    } else if (key === 'neuralVoice') {
+      if (typeof value !== 'string' || !/^[a-z][a-z0-9_]{0,79}$/.test(value)) throw new Error('Neural voice is invalid.');
     } else if (key === 'voice') {
       if (typeof value !== 'string' || value.length > 256 || /[\r\n\0]/.test(value)) throw new Error('Voice name is invalid.');
     } else if (key === 'rate') {
