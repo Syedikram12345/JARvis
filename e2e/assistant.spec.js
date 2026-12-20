@@ -2,6 +2,8 @@ import { test, expect } from '@playwright/test';
 const defaults = {
   color: '#9c92ff',
   voice: '',
+  speechEngine: 'auto',
+  neuralVoice: 'af_heart',
   rate: 0,
   volume: 0,
   alwaysOnTop: true,
@@ -206,6 +208,9 @@ async function desktopMock(page, initial = defaults, installerNameProvided = fal
           voices: []
         };
       },
+      getAIStatus: async () => ({ chat: { available: true, models: ['qwen3:4b'], selectedModel: 'qwen3:4b' }, speech: { available: true, voices: ['af_heart', 'am_adam'] } }),
+      clearConversation: async () => window.calls.push(['clearConversation']),
+      cancelReply: async () => window.calls.push(['cancelReply']),
       setPanel: async () => {},
       beginDrag: async () => window.calls.push(['beginDrag']),
       endDrag: async () => window.calls.push(['endDrag']),
@@ -378,4 +383,76 @@ test('drag squishes the jelly without starting the microphone; right-click expos
   await page.reload();
   await expect(jelly).toBeVisible();
   await expect(page.getByRole('region', { name: 'Welcome to JARVIS' })).toHaveCount(0);
+});
+
+test('local AI and natural voice settings detect services, save choices, and clear memory', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 420, height: 620 });
+  await desktopMock(page);
+  await page.goto('/');
+  await openSettings(page);
+  await expect(page.getByText('AI ready · qwen3:4b')).toBeVisible();
+  await page.getByLabel('Conversation model', { exact: true }).selectOption('qwen3:4b');
+  await page.getByLabel('Voice quality').selectOption('neural');
+  await page.getByLabel('Neural voice', { exact: true }).selectOption('am_adam');
+  await page.getByRole('button', { name: 'New conversation', exact: true }).click();
+  await expect(page.getByText('Conversation cleared.', { exact: true })).toBeVisible();
+  await page.locator('.ai-settings').evaluate(el => { el.parentElement.scrollTop = el.offsetTop - el.parentElement.offsetTop; });
+  await page.screenshot({ path: testInfo.outputPath('local-ai-settings.png') });
+  const calls = await page.evaluate(() => window.calls);
+  expect(calls).toContainEqual(['settings', { model: 'qwen3:4b' }]);
+  expect(calls).toContainEqual(['settings', { speechEngine: 'neural' }]);
+  expect(calls).toContainEqual(['settings', { neuralVoice: 'am_adam' }]);
+  expect(calls).toContainEqual(['clearConversation']);
+  await page.evaluate(() => { window.jarvis.getAIStatus = async () => ({ chat: { available: false, models: [], error: 'Start Ollama to chat.' }, speech: { available: false, voices: [] } }); });
+  await page.getByRole('button', { name: 'Check connection', exact: true }).click();
+  await expect(page.getByText('Start Ollama to chat.')).toBeVisible();
+  await expect(page.getByText('Neural voice unavailable.', { exact: false })).toBeVisible();
+  await page.getByText('Start Ollama to chat.').scrollIntoViewIfNeeded();
+  await page.screenshot({ path: testInfo.outputPath('local-services-offline.png') });
+});
+
+test('neural audio uses the selected volume and stops without leaving audio resources', async ({ page }) => {
+  await desktopMock(page, { ...defaults, volume: 65 });
+  await page.addInitScript(() => {
+    window.audioPaused = 0; window.audioRevoked = 0;
+    URL.createObjectURL = () => 'blob:voice-test';
+    URL.revokeObjectURL = () => window.audioRevoked++;
+    window.Audio = class {
+      constructor() { window.currentAudio = this; }
+      play() { return Promise.resolve(); }
+      pause() { window.audioPaused++; }
+    };
+  });
+  await page.goto('/');
+  await expect(page.locator('.jelly-button')).toBeVisible();
+  await page.evaluate(() => {
+    window.jarvis.execute = async () => ({ message: 'Hello, how can I help?' });
+    window.jarvis.speak = async () => ({ ok: true, audio: btoa('RIFF0000WAVE'), mimeType: 'audio/wav' });
+    window.navigateListener('command');
+  });
+  await page.getByRole('textbox', { name: 'Your command' }).fill('Hello');
+  await page.getByRole('button', { name: 'Send command' }).click();
+  await expect.poll(() => page.evaluate(() => window.currentAudio?.volume)).toBe(0.65);
+  await page.getByRole('button', { name: 'Stop conversation', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => window.audioPaused)).toBe(1);
+  expect(await page.evaluate(() => window.audioRevoked)).toBe(1);
+  await expect(page.getByRole('button', { name: 'Stop conversation', exact: true })).toHaveCount(0);
+});
+
+test('Escape cancels a pending AI reply and ignores late results', async ({ page }) => {
+  await desktopMock(page);
+  await page.goto('/');
+  await expect(page.locator('.jelly-button')).toBeVisible();
+  await page.evaluate(() => {
+    window.jarvis.execute = () => new Promise(resolve => { window.resolveReply = resolve; });
+    window.navigateListener('command');
+  });
+  await page.getByRole('textbox', { name: 'Your command' }).fill('Explain this');
+  await page.getByRole('button', { name: 'Send command' }).click();
+  await expect.poll(() => page.evaluate(() => Boolean(window.resolveReply))).toBe(true);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.jelly-button')).toBeVisible();
+  await page.evaluate(() => window.resolveReply({ message: 'Late result must not reopen the panel.' }));
+  await expect(page.locator('.response')).toHaveCount(0);
+  expect(await page.evaluate(() => window.calls.filter(c => c[0] === 'cancelReply').length)).toBeGreaterThan(0);
 });

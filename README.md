@@ -66,11 +66,26 @@ Cancel
 Stop listening
 ```
 
-Opening an app/site or changing the clipboard requires short-lived, single-use approval. Disabling a capability cancels pending approvals and prevents the underlying native action, not just its UI. Notes are appended immediately when explicitly requested and allowed; existing files are not overwritten.
+Opening an app/site or changing the clipboard requires short-lived, single-use approval. Disabling a capability cancels pending approvals and prevents the underlying native action, not just its UI. Notes also require confirmation and are appended locally; existing files are not overwritten.
 
 ## Optional local AI
 
-Basic commands work without a model. For general questions, independently install [Ollama](https://ollama.com/) and a model your PC can run, then enter that **already-installed model’s name** in Owner controls. JARVIS connects only to `http://127.0.0.1:11434`. It does not download models or install services for you. Model licenses and hardware requirements differ; you use your own RAM, compute, and electricity rather than a paid API. Model replies do not gain access to desktop tools.
+Basic commands work without a model. For contextual conversation:
+
+1. Install [Ollama for Windows](https://ollama.com/download/windows) and start it.
+2. Install a model your PC can run, for example `ollama pull qwen3:4b`. This initial download requires internet and disk space; performance depends on your RAM and CPU/GPU.
+3. In JARVIS **User settings → Conversation model**, select **Check connection**, then select the installed model. Automatic selection uses the first installed model.
+4. Click the jelly to talk, or use the command box. Ask a question, then a follow-up such as “make that shorter.” **New conversation** clears the session memory; changing the model or name also resets it. Escape cancels a pending reply.
+
+JARVIS connects only to `http://127.0.0.1:11434`. Recent conversation stays in memory, not on disk, and is bounded rather than permanent memory. It does not install services or download models for you. Model licenses and hardware requirements differ; you use your own RAM, compute, and electricity rather than a paid API. Quality depends on the selected model and is not guaranteed to match ChatGPT. Local cold starts can exceed the reply timeout; warm the model in Ollama and retry if necessary.
+
+The model can propose opening an approved app or public HTTPS site, copying text, or saving a note. JARVIS validates the proposal, checks your permissions, and asks for confirmation before executing it. It cannot perform arbitrary “all tasks,” read your files, run generated code, or control other apps freely. Web searches open a browser; they do not give the model live browsing or page-reading capabilities.
+
+## Optional natural voice
+
+Built-in Windows speech remains available without extra services. For a more natural neural voice, separately install and run [Kokoro-FastAPI](https://github.com/remsky/Kokoro-FastAPI#readme) locally. Follow that project's current Windows CPU setup instructions (Python, Git, and `uv`; model download; `start-cpu.ps1`), then leave it running on `http://127.0.0.1:8880`.
+
+In JARVIS **User settings**, choose **Check connection**, select a **Neural voice**, and use **Test voice**. The default **Auto · neural when available, otherwise Windows** mode falls back to built-in Windows speech when the local service is unavailable; **Natural · local Kokoro** reports an error rather than silently falling back. **Built-in Windows voice** bypasses Kokoro. Volume, pace, and stop controls apply to neural playback too. Kokoro receives reply text only; generated WAV audio stays in memory. The initial service/model setup needs internet, but synthesis afterwards is local and requires no paid API key. Neither Ollama nor Kokoro is bundled in the Windows installer.
 
 ## Build and verify
 
@@ -88,7 +103,7 @@ npm run dist:win
 ## Privacy & boundaries
 
 - Microphone starts only when requested. The diagnostic stops after six seconds or when its panel closes.
-- Windows audio stays local. The optional Ollama connection is loopback-only. Web searches open the system browser only after confirmation.
+- Windows audio stays local. The optional Ollama and Kokoro connections are loopback-only. Web searches open the system browser only after confirmation.
 - Preferences and plaintext notes are in Electron’s per-user application-data directory. No cloud account is required.
 - Renderer sandboxing, context isolation, validated IPC, fixed executable paths, HTTPS validation, and single-use approvals remain enforced.
 - No arbitrary shell, purchases, deletion, hidden remote management, full mouse/keyboard automation, background wake word, or unrestricted computer control.

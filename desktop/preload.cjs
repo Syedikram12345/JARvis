@@ -10,6 +10,9 @@ function subscribe(channel, callback) {
 }
 
 contextBridge.exposeInMainWorld('jarvis', Object.freeze({
+  getAIStatus: () => ipcRenderer.invoke('jarvis:ai-status'),
+  clearConversation: () => ipcRenderer.invoke('jarvis:clear-conversation'),
+  cancelReply: () => ipcRenderer.invoke('jarvis:cancel-reply'),
   getStatus: () => ipcRenderer.invoke('jarvis:get-status'),
   saveSettings: (settings) => ipcRenderer.invoke('jarvis:save-settings', settings),
   execute: (text) => ipcRenderer.invoke('jarvis:execute', text),
