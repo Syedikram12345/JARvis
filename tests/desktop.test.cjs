@@ -149,7 +149,7 @@ test('renderer-originated panel updates resize without sending navigation events
   assert.match(fs.readFileSync(path.join(__dirname, '../desktop/preload.cjs'), 'utf8'), /showMenu:.*jarvis:show-menu/);
   const installerSource = fs.readFileSync(path.join(__dirname, '../desktop/installer.nsh'), 'utf8');
   assert.match(installerSource, /IntCmp \$1 1 jarvisNameLengthValid jarvisNameTooShort jarvisNameLengthValid/);
-  assert.match(installerSource, /IntCmp \$1 40 jarvisNameCheckChars jarvisNameCheckChars jarvisNameTooLong/);
+  assert.match(installerSource, /IntCmp \$1 40 jarvisNameValid jarvisNameValid jarvisNameTooLong/);
   assert.doesNotMatch(installerSource, /CharToASCII/);
   assert.match(installerSource, /WriteRegStr HKCU/);
   assert.match(source, /installerNameProvided,/);
