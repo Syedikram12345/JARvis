@@ -8,7 +8,7 @@ const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { buildAppCommand, createCommandEngine, createConfirmationManager, isAllowedHttpsUrl } = require('../desktop/commands.cjs');
 const {
-  DEFAULT_SETTINGS, validateSettings, speechArgs, makeSpeechEvent, createSerialQueue,
+  DEFAULT_SETTINGS, validateSettings, parseInstallerPreferredName, speechArgs, makeSpeechEvent, createSerialQueue,
   isExpectedFileUrl, isTrustedAudioPermission, speechExecutablePath,
 } = require('../desktop/backend.cjs');
 const { compilerCandidates, assemblyCandidates, resolveAssembly, compilerArguments, build } = require('../desktop/build-speech.cjs');
@@ -17,15 +17,27 @@ test('offline settings default to no hosted model or API key and validate every 
   assert.deepEqual(DEFAULT_SETTINGS, {
     color: '#9c92ff', voice: '', rate: 0, volume: 80, alwaysOnTop: true,
     model: '', allowApps: true, allowWeb: true, allowClipboard: true, allowNotes: true,
+    preferredName: 'Boss', onboardingComplete: false,
   });
   assert.deepEqual(validateSettings({ color: '#12abEF', model: 'llama3.2:latest', allowApps: false }), {
     ...DEFAULT_SETTINGS, color: '#12abEF', model: 'llama3.2:latest', allowApps: false,
   });
   for (const value of [
     { color: 'purple' }, { voice: 'voice\nname' }, { rate: 11 }, { volume: -1 },
-    { model: 'model; arbitrary command' }, { allowWeb: 'yes' },
-  ]) assert.throws(() => validateSettings(value), /invalid|between|hex|true or false/);
+    { model: 'model; arbitrary command' }, { allowWeb: 'yes' }, { preferredName: '' },
+    { preferredName: 'x'.repeat(41) }, { preferredName: 'bad\nname' }, { onboardingComplete: 'yes' },
+  ]) assert.throws(() => validateSettings(value), /invalid|between|hex|true or false|Name/);
+  assert.equal(validateSettings({ preferredName: '  Ada  ' }).preferredName, 'Ada');
   assert.deepEqual(validateSettings({ unrelated: 'ignored' }), { ...DEFAULT_SETTINGS });
+});
+
+test('installer registry names are trimmed and validated before first-run onboarding', () => {
+  const header = 'HKEY_CURRENT_USER\\Software\\JARVIS\r\n';
+  assert.equal(parseInstallerPreferredName(`${header}    PreferredName    REG_SZ    Ada Lovelace\r\n`), 'Ada Lovelace');
+  assert.equal(parseInstallerPreferredName(`${header}    PreferredName    REG_SZ    \r\n`), null);
+  assert.equal(parseInstallerPreferredName(`${header}    PreferredName    REG_SZ    bad\nname`), null);
+  assert.equal(parseInstallerPreferredName(`${header}    PreferredName    REG_SZ    ${'x'.repeat(41)}`), null);
+  assert.equal(parseInstallerPreferredName(null), null);
 });
 
 test('speech helper accepts only fixed operations and the recognizer check argument', () => {
@@ -121,6 +133,28 @@ test('renderer-originated panel updates resize without sending navigation events
   assert.match(source, /function navigate\(panel\)[\s\S]*?resizePanel\(panel\);[\s\S]*?send\('jarvis:navigate', panel\)/);
   assert.match(source, /\{ label: 'Listen', click: \(\) => showWindow\('listen'\) \}/);
   assert.doesNotMatch(source, /label: 'Listen',[^\n]*startListening\(\)/);
+  assert.match(source, /none: \[160, 180\]/);
+  assert.match(source, /listen: \[160, 180\]/);
+  assert.match(source, /settings: \[420, 620\]/);
+  assert.match(source, /command: \[360, 400\]/);
+  assert.match(source, /Control\+Shift\+L/);
+  assert.match(source, /Control\+Shift\+S/);
+  assert.match(source, /Control\+Shift\+T/);
+  assert.match(source, /clampWindowToWorkArea/);
+  assert.match(source, /trustedHandler\('jarvis:begin-drag', beginDrag\)/);
+  assert.match(source, /trustedHandler\('jarvis:show-menu', showContextMenu\)/);
+  assert.match(source, /if \(panel === 'none' && !settings\.onboardingComplete\) panel = 'welcome'/);
+  assert.match(source, /label: 'Type command'/);
+  assert.match(source, /label: 'Owner controls'/);
+  assert.match(fs.readFileSync(path.join(__dirname, '../desktop/preload.cjs'), 'utf8'), /showMenu:.*jarvis:show-menu/);
+  const installerSource = fs.readFileSync(path.join(__dirname, '../desktop/installer.nsh'), 'utf8');
+  assert.match(installerSource, /IntCmp \$1 1 jarvisNameLengthValid jarvisNameTooShort jarvisNameLengthValid/);
+  assert.match(installerSource, /IntCmp \$1 40 jarvisNameCheckChars jarvisNameCheckChars jarvisNameTooLong/);
+  assert.doesNotMatch(installerSource, /CharToASCII/);
+  assert.match(installerSource, /WriteRegStr HKCU/);
+  assert.match(source, /installerNameProvided,/);
+  assert.match(source, /mainWindow\.once\('ready-to-show', \(\) => \{[\s\S]*?mainWindow\.show\(\);[\s\S]*?mainWindow\.focus\(\);[\s\S]*?\}\)/);
+  assert.doesNotMatch(source.match(/mainWindow\.once\('ready-to-show',[\s\S]*?\);/)?.[0] || '', /navigate\(|showWindow\(/);
 });
 
 test('speech JSON events are bounded and limited to the public event contract', () => {
