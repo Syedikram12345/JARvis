@@ -4,7 +4,7 @@ A small, transparent, jelly-like presence on your Windows desktop. No dashboard,
 
 ## Run it on Windows
 
-**Portable executable:** download `JARVIS-Windows-x64` from a successful **Build Windows companion** workflow run on this repository’s Actions page, extract it, and run `JARVIS-Portable-0.1.1.exe`. No installation is required. Builds are unsigned; verify the source and follow your device’s security policy. An installer is also included for users who prefer it.
+**Portable executable:** download `JARVIS-Windows-x64` from a successful **Build Windows companion** workflow run on this repository’s Actions page, extract it, and run `JARVIS-Portable-0.2.0.exe`. No installation is required. Builds are unsigned; verify the source and follow your device’s security policy. An installer is also included for users who prefer it.
 
 **From source:** install Node.js 22 or newer, download/clone this repository, and double-click `Start-JARVIS.cmd`. On first run it installs the locked npm dependencies, builds the interface, and launches the companion. This requires internet access for the initial dependency installation, but normal voice and basic commands do not.
 
@@ -19,7 +19,11 @@ npm run build
 npx electron .
 ```
 
-Click the jelly to listen. Drag the handle above it to move. Use the settings icon to customize it. The tray menu can show/hide JARVIS, open either settings panel, or quit. `Ctrl+Shift+J` shows or hides the companion. Listening does not start automatically.
+Only a small animated jelly stays on your desktop—no permanent toolbar or dashboard. Click it to listen, drag the jelly itself to move it (it stretches and settles as you drag), and right-click it for settings, typed commands, owner controls, hide, or quit. The tray menu provides the same controls.
+
+The installer asks what JARVIS should call you. On its first launch it says “Welcome, [name].” The portable version asks on first launch instead; “Boss” is the default. Change the name later in Settings. Your microphone stays off until requested.
+
+Keyboard shortcuts: **Ctrl+Shift+J** shows/hides JARVIS, **Ctrl+Shift+L** starts/stops listening, **Ctrl+Shift+S** opens settings, and **Ctrl+Shift+T** opens typed commands. **Escape** returns to just the jelly. Shortcuts work globally on Windows unless another application has claimed them; the tray and right-click menus remain available.
 
 ## Free, local voice
 
