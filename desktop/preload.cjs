@@ -12,6 +12,11 @@ function subscribe(channel, callback) {
 contextBridge.exposeInMainWorld('jarvis', Object.freeze({
   getAIStatus: () => ipcRenderer.invoke('jarvis:ai-status'),
   localSetupStatus: () => ipcRenderer.invoke('jarvis:local-setup-status'),
+  onlineStatus: () => ipcRenderer.invoke('jarvis:online-status'),
+  saveOnlineKey: key => ipcRenderer.invoke('jarvis:save-online-key', key),
+  removeOnlineKey: () => ipcRenderer.invoke('jarvis:remove-online-key'),
+  transcribeOnline: packet => ipcRenderer.invoke('jarvis:transcribe-online', packet),
+  cancelOnline: () => ipcRenderer.invoke('jarvis:cancel-online'),
   startLocalSetup: () => ipcRenderer.invoke('jarvis:start-local-setup'),
   cancelLocalSetup: () => ipcRenderer.invoke('jarvis:cancel-local-setup'),
   clearConversation: () => ipcRenderer.invoke('jarvis:clear-conversation'),

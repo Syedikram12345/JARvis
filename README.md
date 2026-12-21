@@ -4,7 +4,7 @@ A small, transparent, jelly-like presence on your Windows desktop. No dashboard,
 
 ## Run it on Windows
 
-**Portable executable:** download `JARVIS-Windows-x64` from a successful **Build Windows companion** workflow run on this repository’s Actions page, extract it, and run `JARVIS-Portable-0.7.0.exe`. No installation is required. Builds are unsigned; verify the source and follow your device’s security policy. An installer is also included for users who prefer it.
+**Portable executable:** download `JARVIS-Windows-x64` from a successful **Build Windows companion** workflow run on this repository’s Actions page, extract it, and run `JARVIS-Portable-0.8.0.exe`. No installation is required. Builds are unsigned; verify the source and follow your device’s security policy. An installer is also included for users who prefer it.
 
 **From source:** install Node.js 22 or newer, download/clone this repository, and double-click `Start-JARVIS.cmd`. On first run it installs the locked npm dependencies, builds the interface, and launches the companion. This requires internet access for the initial dependency installation, but normal voice and basic commands do not.
 
@@ -95,9 +95,15 @@ Use the Windows app’s voice or text box:
 
 Use AM/PM or a full 24-hour time like 19:00. If you omit the day, JARVIS chooses the next occurrence and says the date and time back. Reminders do not require Ollama, Kokoro, or internet. They are saved locally in `reminders.json` in JARVIS’s app-data folder. Keep JARVIS running in the tray for on-time notifications. It checks for missed reminders after the computer wakes or the app is reopened; the app does not wake the computer or run while fully closed. Allow JARVIS notifications in Windows to see alerts.
 
+## Speech recognition and optional online Talk once
+
+Windows speech works locally with no account. JARVIS has a dedicated grammar for its name and frequent commands, plus normal dictation. If recognition is uncertain, it asks for a repeat instead of guessing. **Last request** shows the words it heard and which ones it interpreted. The compact jelly is 140×158; listening and speaking remain visible without a Thinking label. In **Settings → Speech recognition**, choose an installed language such as **en-IN** if available. This is separate from the Windows voice used to read replies.
+
+As an optional fallback, **Settings → Speech recognition → Optional online transcription** can send **Talk once** audio to [Groq Whisper](https://console.groq.com/docs/speech-to-text). Use a manually created [Groq Free Plan account](https://console.groq.com/docs/rate-limits) key only; free limits apply and keys from paid accounts can incur charges. JARVIS has no checkout and does not upgrade your plan. Enable **Send Talk once clips to Groq** only if you want this. Then press **Ctrl+Shift+Space** or choose **Talk once** from the right-click/tray menu. At most one short clip is uploaded per deliberate activation. Normal listening never uploads audio. The key is stored with Windows secure storage; the recording is not saved by JARVIS. Remove the key or switch the option off at any time. Open-ended answers still use your configured local Ollama model.
+
 ## Faster, clearer replies
 
-Common greetings, time and date, approved app/site commands, and local notes and reminders run without Ollama. Open-ended questions stream text from the local model as it arrives. JARVIS keeps spoken answers shorter and reads typed replies silently by default; Settings can turn typed speech back on. The jelly’s eyes and mouth follow listening, thinking, speaking, and mute. Open **Last request** in chat to inspect the heard or typed request, whether it used the local model or a built-in command, and the time to prepare the answer. This receipt is held in the current window only.
+Common greetings, time and date, approved app/site commands, and local notes and reminders run without Ollama. Open-ended questions stream text from the local model as it arrives. JARVIS keeps spoken answers shorter and reads typed replies silently by default; Settings can turn typed speech back on. The jelly’s eyes and mouth follow listening, speaking, and mute. Open **Last request** in chat to inspect the heard or typed request, whether it used the local model or a built-in command, and the time to prepare the answer. This receipt is held in the current window only.
 
 ### Private memory
 

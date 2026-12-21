@@ -34,8 +34,9 @@ html:has(.native), body:has(.native) { background: transparent; }
   position: absolute; inset: 0; overflow: hidden;
   border-radius: 48% 52% 43% 57% / 45% 45% 55% 55%;
   background:
-    radial-gradient(ellipse at 22% 19%, #f2fffcbd, transparent 30%),
-    radial-gradient(ellipse at 80% 71%, color-mix(in srgb, var(--plasma) 68%, transparent), transparent 54%),
+    radial-gradient(ellipse at 23% 17%, #f2fffc9a, transparent 26%),
+    radial-gradient(ellipse at 17% 66%, #0e163b86, transparent 39%),
+    radial-gradient(ellipse at 80% 76%, color-mix(in srgb, var(--plasma) 74%, transparent), transparent 45%),
     radial-gradient(ellipse at 42% 35%, color-mix(in srgb, var(--membrane) 70%, transparent), var(--depth) 83%);
   box-shadow: inset 1px 2px 5px #ffffffa0, inset -4px -5px 12px #0b0c37a0, inset 0 0 16px color-mix(in srgb, var(--plasma) 54%, transparent), 0 4px 14px color-mix(in srgb, var(--membrane) 43%, transparent);
   animation: jelly-breathe var(--pulse) ease-in-out infinite;
@@ -56,7 +57,7 @@ html:has(.native), body:has(.native) { background: transparent; }
 .jelly-core {
   position: absolute; width: 75%; height: 79%; top: 10%; left: 11%; border-radius: 48% 52% 59% 41%;
   background:
-    radial-gradient(ellipse at 51% 44%, #fcfffde0, var(--plasma) 17%, transparent 40%),
+    radial-gradient(ellipse at 51% 44%, #fcfffdc0, var(--plasma) 17%, transparent 40%),
     radial-gradient(ellipse at 39% 57%, var(--membrane) 8%, transparent 43%),
     radial-gradient(ellipse at 59% 63%, color-mix(in srgb, var(--plasma) 76%, transparent), transparent 52%);
   filter: blur(3px); opacity: .87; animation: core-drift 8s ease-in-out infinite alternate;
@@ -74,8 +75,8 @@ html:has(.native), body:has(.native) { background: transparent; }
 .dragging .jelly-shadow { opacity: .35; transform: scale(.7); }
 .listening { --membrane: color-mix(in srgb, var(--jelly-color, #9c92ff) 32%, #38f6d0); --pulse: 2.8s; --halo: 43%; }
 .listening .jelly-body { animation: listening var(--pulse) ease-in-out infinite; }
-.thinking, .starting { --membrane: color-mix(in srgb, var(--jelly-color, #9c92ff) 25%, #ffb955); --halo: 36%; }
-.thinking .jelly-core, .starting .jelly-core { animation: core-drift 1.6s ease-in-out infinite alternate; }
+.starting { --membrane: color-mix(in srgb, var(--jelly-color, #9c92ff) 25%, #ffb955); --halo: 36%; }
+.starting .jelly-core { animation: core-drift 1.6s ease-in-out infinite alternate; }
 .speaking { --membrane: color-mix(in srgb, var(--jelly-color, #9c92ff) 36%, #69c7ff); --pulse: .85s; --halo: 51%; }
 .speaking .jelly-body { animation: speaking var(--pulse) ease-in-out infinite alternate; }
 .muted { --membrane: #75869c; --plasma: #98aaba; --depth: #263245; --halo: 7%; }
@@ -204,7 +205,6 @@ ol { padding-left: 18px; line-height: 1.7; }
 }
 .jelly-button:has(.listening)::after { content: 'Listening'; --status-ink: #a4f7de; }
 .jelly-button:has(.starting)::after { content: 'Connecting'; --status-ink: #ffd998; }
-.jelly-button:has(.thinking)::after { content: 'Thinking'; --status-ink: #ffd998; }
 .jelly-button:has(.speaking)::after { content: 'Speaking'; --status-ink: #a7dcff; }
 .jelly-button:has(.muted)::after { content: 'Mic muted'; --status-ink: #ced8e5; }
 
@@ -277,11 +277,27 @@ ol { padding-left: 18px; line-height: 1.7; }
 }
 .listening .jelly-eye { top: 19%; height: 42%; }
 .listening .jelly-face { transform: rotate(0deg) scale(1.04); }
-.thinking .jelly-face { transform: rotate(-10deg) translateY(-2px); }
-.thinking .jelly-eye-right { transform: rotate(14deg) translateY(-3px); }
-.thinking .jelly-mouth { width: 15%; border-radius: 50%; }
 .speaking .jelly-mouth { height: 20%; border-radius: 50%; animation: jelly-mouth-talk .48s ease-in-out infinite alternate; }
 .muted .jelly-eye { top: 38%; height: 10%; animation: none; background: #233048; border-color: #c5d6e08f; }
 .muted .jelly-mouth { height: 6%; opacity: .7; }
 @keyframes jelly-blink { 0%, 43%, 47%, 83%, 86%, 100% { scale: 1 1; } 45%, 84.5% { scale: 1 .12; } }
 @keyframes jelly-mouth-talk { from { scale: .9 .34; } to { scale: 1.2 1; } }
+
+/* Keep the compact hit area in the window while scaling the creature, not the controls. */
+.jelly-button { width: 140px; height: 158px; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+.jelly-button > .jelly-space { transform: scale(.84); }
+.jelly-button:focus-visible { outline-offset: -7px; outline-color: #c5e6ff; }
+.jelly-body::after {
+  content: ''; position: absolute; inset: 0; z-index: 3; border-radius: inherit; pointer-events: none;
+  background:
+    radial-gradient(ellipse at 76% 91%, #beffec6e, transparent 17%),
+    radial-gradient(ellipse at 39% 25%, #e8fff62c, transparent 38%),
+    radial-gradient(ellipse at 53% 43%, transparent 57%, #17245050 76%, #f0fffb5c 91%, transparent 97%);
+}
+.jelly-eye::after {
+  content: ''; position: absolute; inset: 20% 26%; border-radius: 50%;
+  background: radial-gradient(ellipse at 28% 31%, #e9fffc 0 11%, transparent 15%),
+              radial-gradient(ellipse at 72% 64%, #9ee2ffae 0 8%, transparent 13%);
+}
+.muted .jelly-eye::after { display: none; }
+.speech-retry, .speech-check { margin-block: 8px; color: #c5d5ec; overflow-wrap: anywhere; }

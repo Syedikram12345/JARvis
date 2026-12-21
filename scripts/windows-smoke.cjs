@@ -52,6 +52,16 @@ async function main() {
     const stopStudy = await page.evaluate(() => window.jarvis.execute('Stop study mode'));
     assert.match(stopStudy.message, /Study timer stopped/);
 
+    assert.equal(status.settings.onlineSpeech, false);
+    assert.ok(Array.isArray(status.recognizerLanguages));
+    assert.equal(typeof status.recognizerCulture, 'string');
+    const cloudRefused = await page.evaluate(async () => {
+      try {
+        await window.jarvis.transcribeOnline({ bytes: new Uint8Array([1]), mime: 'audio/webm' });
+        return false;
+      } catch (error) { return /online Talk once/.test(error.message); }
+    });
+    assert.equal(cloudRefused, true, 'No audio upload is permitted before an opted-in shortcut.');
     const greeting = await page.evaluate(() => window.jarvis.execute('Hey Jarvis'));
     assert.ok(greeting.message.length > 0);
     assert.doesNotMatch(greeting.message, /could not reach|unavailable|install|error/i);
@@ -84,7 +94,7 @@ async function main() {
     assert.equal((await page.evaluate(() => window.jarvis.getStatus())).settings.onboardingComplete, true);
     await page.evaluate(() => window.jarvis.setPanel('none'));
     const compactSize = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getSize());
-    assert.deepEqual(compactSize, [160, 180]);
+    assert.deepEqual(compactSize, [140, 158]);
     assert.equal((await page.evaluate(() => window.jarvis.execute('What time is it?'))).confirmation, undefined);
     const reminder = await page.evaluate(() => window.jarvis.execute('Remind me in one hour to run Windows smoke'));
     assert.match(reminder.message, /Reminder \d+ set for .*run Windows smoke/);
@@ -118,7 +128,7 @@ async function main() {
     assert.deepEqual(commandSize, [360, 400]);
     await page.evaluate(() => window.jarvis.setPanel('listen'));
     const listenSize = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getSize());
-    assert.deepEqual(listenSize, [160, 180]);
+    assert.deepEqual(listenSize, [140, 158]);
     await page.evaluate(() => window.jarvis.setPanel('none'));
     const windowState = await app.evaluate(({ BrowserWindow }) => {
       const win = BrowserWindow.getAllWindows()[0];
@@ -126,7 +136,7 @@ async function main() {
     });
     assert.equal(windowState.alwaysOnTop, true);
     assert.equal(windowState.visible, true);
-    assert.deepEqual(windowState.size, [160, 180]);
+    assert.deepEqual(windowState.size, [140, 158]);
     console.log('Windows Electron smoke passed: bridge, speech probe, local settings, policies, cancellation, and floating window.');
     console.log('Physical microphone and audible voice were not tested.');
   } finally {

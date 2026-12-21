@@ -224,7 +224,7 @@ export function useVoice({
           current.current.consumed = true;
           clearTimeout(current.current.oneShotTimer);
         }
-        callbacks.current.onText(event.text);
+        callbacks.current.onText(event.text, event);
       }
       if (event.type === 'error') fail(event.message || 'Windows speech recognition stopped. Check Settings for microphone help.');
     });

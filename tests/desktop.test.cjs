@@ -17,7 +17,7 @@ test('offline settings default to no hosted model or API key and validate every 
   assert.deepEqual(DEFAULT_SETTINGS, {
     color: '#9c92ff', voice: '', speechEngine: 'windows', neuralVoice: 'af_heart', rate: 0, volume: 80, alwaysOnTop: true,
     model: '', allowApps: true, allowWeb: true, allowClipboard: true, allowNotes: true,
-    preferredName: 'Boss', onboardingComplete: false, micEnabled: true, launchAtLogin: false, bargeIn: true, manageLocalServices: false, speakTypedReplies: false, searchFolders: [],
+    preferredName: 'Boss', onboardingComplete: false, micEnabled: true, launchAtLogin: false, bargeIn: true, manageLocalServices: false, speakTypedReplies: false, speechCulture: '', onlineSpeech: false, searchFolders: [],
   });
   assert.deepEqual(validateSettings({ color: '#12abEF', model: 'llama3.2:latest', allowApps: false }), {
     ...DEFAULT_SETTINGS, color: '#12abEF', model: 'llama3.2:latest', allowApps: false,
@@ -135,8 +135,8 @@ test('renderer-originated panel updates resize without sending navigation events
   assert.match(source, /function navigate\(panel\)[\s\S]*?resizePanel\(panel\);[\s\S]*?send\('jarvis:navigate', panel\)/);
   assert.match(source, /'Mute microphone' : 'Unmute microphone', click: \(\) => showWindow\('listen'\)/);
   assert.doesNotMatch(source, /label: 'Listen',[^\n]*startListening\(\)/);
-  assert.match(source, /none: \[160, 180\]/);
-  assert.match(source, /listen: \[160, 180\]/);
+  assert.match(source, /none: \[140, 158\]/);
+  assert.match(source, /listen: \[140, 158\]/);
   assert.match(source, /settings: \[420, 620\]/);
   assert.match(source, /command: \[360, 400\]/);
   assert.match(source, /Control\+Shift\+L/);

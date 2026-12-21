@@ -2,9 +2,11 @@ import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { ArrowRight, Check, ChevronLeft, Command, Mic, Power, Settings, Shield, Volume2, X } from 'lucide-react';
 import { useVoice } from './voice';
+import { evaluateSpokenInput } from './spoken-input';
+import { captureOnlineClip } from './online-clip';
 import './styles.css';
 const desktop = Boolean(window.jarvis);
-const defaults = { color: '#9c92ff', voice: '', rate: 0, volume: 80, alwaysOnTop: true, model: '', speechEngine: 'windows', neuralVoice: 'af_heart', allowApps: true, allowWeb: true, allowClipboard: true, allowNotes: true, preferredName: 'Boss', onboardingComplete: false, micEnabled: true, speakTypedReplies: false, launchAtLogin: false, bargeIn: true, searchFolders: [] };
+const defaults = { color: '#9c92ff', voice: '', rate: 0, volume: 80, alwaysOnTop: true, model: '', speechEngine: 'windows', neuralVoice: 'af_heart', allowApps: true, allowWeb: true, allowClipboard: true, allowNotes: true, preferredName: 'Boss', onboardingComplete: false, micEnabled: true, speakTypedReplies: false, speechCulture: '', onlineSpeech: false, launchAtLogin: false, bargeIn: true, searchFolders: [] };
 const colors = [
   { name: 'Iris', value: '#9c92ff' }, { name: 'Glacier', value: '#72cbe8' },
   { name: 'Jade', value: '#7bd9b1' }, { name: 'Rose', value: '#ed9eb8' }, { name: 'Amber', value: '#e8bc7c' }
@@ -37,6 +39,9 @@ function App() {
   const [message, setMessage] = useState('');
   const [streamText, setStreamText] = useState('');
   const [receipt, setReceipt] = useState(null);
+  const [retryNotice, setRetryNotice] = useState('');
+  const [onlinePhase, setOnlinePhase] = useState('');
+  const onlineControl = useRef(null);
   const [error, setError] = useState('');
   const [voiceError, setVoiceError] = useState('');
   const [input, setInput] = useState('');
@@ -63,7 +68,7 @@ function App() {
   const jellyRef = useRef(null);
   const initialized = useRef(false);
   const previousPanel = useRef('none');
-  const voice = useVoice({ desktop, settings, onText: text => submit(text, 'voice'), onError: setError, onOutputError: setVoiceError });
+  const voice = useVoice({ desktop, settings, onText: (text, event) => handleSpeech(event || { text }), onError: setError, onOutputError: setVoiceError });
   const [browserVoices, setBrowserVoices] = useState([]);
   useEffect(() => { if (panelBody.current) panelBody.current.scrollTop = 0; }, [panel]);
   useEffect(() => {
@@ -120,7 +125,19 @@ function App() {
     refresh(); window.speechSynthesis?.addEventListener('voiceschanged', refresh);
     return () => window.speechSynthesis?.removeEventListener('voiceschanged', refresh);
   }, []);
+  function cancelOnlineCapture() {
+    if (!onlineControl.current) return;
+    onlineControl.current.abort();
+    void window.jarvis?.cancelOnline?.()?.catch(() => {});
+    setOnlinePhase('');
+  }
+  useEffect(() => () => {
+    onlineControl.current?.abort();
+    if (desktop) void window.jarvis.cancelOnline?.()?.catch(() => {});
+  }, []);
+
   async function openPanel(next) {
+    cancelOnlineCapture();
     const preserveReply = next === 'command' && !busyRef.current;
     requestId.current++; busyRef.current = false; setBusy(false);
     if (!preserveReply) {
@@ -139,6 +156,7 @@ function App() {
     setError('');
     try {
       if (!enabled) {
+        cancelOnlineCapture();
         requestId.current++; busyRef.current = false; setBusy(false); setConfirmation(null);
         await voice.stop();
       }
@@ -156,7 +174,9 @@ function App() {
     await setMicrophone(!enabled);
   }
   async function pushToTalk() {
-    if (!desktop || !live.current.settings.onboardingComplete || pushChanging.current) return;
+    if (!desktop || !live.current.settings.onboardingComplete) return;
+    if (onlineControl.current) { cancelOnlineCapture(); return; }
+    if (pushChanging.current) return;
     pushChanging.current = true;
     setError('');
     setMenu(null);
@@ -167,7 +187,32 @@ function App() {
       }
       await voice.stop();
       setPanel('none');
-      await voice.start({ once: live.current.settings.micEnabled !== true });
+      if (live.current.settings.onlineSpeech && typeof window.jarvis.transcribeOnline === 'function') {
+        const controller = new AbortController();
+        onlineControl.current = controller;
+        setOnlinePhase('starting');
+        try {
+          const clip = await captureOnlineClip({ signal: controller.signal, onListening: () => setOnlinePhase('listening') });
+          if (!clip) {
+            void window.jarvis.cancelOnline?.()?.catch(() => {});
+            if (!controller.signal.aborted) await handleSpeech({ text: '' }, true);
+          } else {
+            setOnlinePhase('');
+            const text = await window.jarvis.transcribeOnline(clip);
+            if (!controller.signal.aborted) await handleSpeech({ text }, true);
+          }
+        } catch (failure) {
+          if (!controller.signal.aborted) {
+            setError(failure.message || 'Online voice could not transcribe. Use Windows speech or try again.');
+          }
+        } finally {
+          onlineControl.current = null;
+          setOnlinePhase('');
+          if (live.current.settings.micEnabled === true && ['none', 'command', 'response'].includes(live.current.panel)) await voice.start();
+        }
+      } else {
+        await voice.start({ once: live.current.settings.micEnabled !== true });
+      }
     } catch (error) { setError(error.message || 'Push-to-talk could not start.'); }
     finally { pushChanging.current = false; }
   }
@@ -206,12 +251,31 @@ function App() {
     try { await persist(patch); setConfirmation(null); setSaved('Saved on this computer.'); }
     catch (e) { setSaved(e.message || 'Could not save settings.'); }
   }
-  async function submit(raw, source = 'typed') {
+  async function handleSpeech(event, online = false) {
+    if (busyRef.current) return;
+    const decision = evaluateSpokenInput(event);
+    if (decision.kind === 'ignore' && !online) return;
+    const cloudApproval = online && /^(?:yes|approve|confirm)[.!?]*$/i.test(decision.text);
+    if (decision.kind !== 'accept' || cloudApproval) {
+      const notice = cloudApproval ? 'Use the Confirm button for that action.' : 'I didn’t catch that. Try again.';
+      setRetryNotice(notice);
+      setReceipt({ source: 'voice', route: 'retry', input: decision.heard || 'No clear speech detected', confidence: decision.confidence, online });
+      setError('');
+      setMessage(notice);
+      if (online || live.current.settings.micEnabled === false || ['command', 'response'].includes(live.current.panel)) setPanel('response');
+      await voice.pause();
+      await voice.speak(notice);
+      voice.resume();
+      return;
+    }
+    return submit(decision.text, 'voice', { ...decision, online });
+  }
+  async function submit(raw, source = 'typed', recognition = null) {
     const text = raw.trim();
     if (!text || busyRef.current) return;
     const command = text.replace(/[.!?]+$/, '').toLowerCase().replace(/^(?:(?:hey|hi|hello)[, ]+)?jarvis\b[, ]*(?:please\s+)?/i, '').trim();
     const speakThis = source === 'voice' || live.current.settings.speakTypedReplies === true;
-    const showReply = source !== 'voice' || (desktop && live.current.settings.micEnabled === false) || ['command', 'response'].includes(live.current.panel);
+    const showReply = recognition?.online || source !== 'voice' || (desktop && live.current.settings.micEnabled === false) || ['command', 'response'].includes(live.current.panel);
     if (['stop', 'stop talking'].includes(command)) {
       await voice.interrupt();
       voice.resume();
@@ -230,7 +294,7 @@ function App() {
     }
     if (command === 'open settings') return openPanel('settings');
     const id = ++requestId.current;
-    setError(''); setVoiceError(''); setMessage(''); setStreamText(''); setReceipt(null);
+    setError(''); setVoiceError(''); setMessage(''); setStreamText(''); setReceipt(null); setRetryNotice('');
     streamTarget.current = showReply ? id : null;
     busyRef.current = true; setBusy(true); setInput('');
     try {
@@ -245,7 +309,11 @@ function App() {
       if (id !== requestId.current) return;
       streamTarget.current = null;
       setStreamText(''); setMessage(result.message); setConfirmation(result.confirmation || null);
-      if (result.receipt) setReceipt({ ...result.receipt, source, input: text.slice(0, 260) });
+      if (result.receipt) setReceipt({
+        ...result.receipt, source, input: (recognition?.heard || text).slice(0, 260),
+        interpreted: recognition?.heard && recognition.heard !== text ? text : '',
+        confidence: recognition?.confidence, online: recognition?.online,
+      });
       if (showReply) setPanel('response');
       const spoken = result.confirmation ? `${result.confirmation.label}? Say confirm to approve, or cancel.` : result.message;
       if (speakThis) await voice.speak(spoken);
@@ -289,21 +357,23 @@ function App() {
     return () => { window.removeEventListener('blur', stop); if (desktop) window.jarvis.endDrag().catch(() => {}); };
   }, []);
   const voices = desktop ? status.voices || [] : browserVoices;
-  async function refreshLocalSettings() {
+  async function refreshLocalSettings(forceSpeech = false) {
     if (desktop) {
-      const next = await window.jarvis.getStatus();
+      const next = await window.jarvis.getStatus(forceSpeech === true);
       setSettings(next.settings);
       setStatus(next);
     }
   }
-  const phase = busy && voice.phase !== 'speaking' ? 'thinking' : desktop && settings.micEnabled === false && !voice.enabled && voice.phase !== 'speaking' ? 'muted' : voice.phase;
+  const phase = onlinePhase || (voice.phase === 'speaking' ? 'speaking'
+    : busy ? 'idle' : desktop && settings.micEnabled === false && !voice.enabled ? 'muted'
+    : ['listening', 'starting'].includes(voice.phase) ? voice.phase : 'idle');
   return <main className={`${desktop ? 'native' : 'preview'} ${panel !== 'none' ? 'panel-open' : ''}`} style={{ '--jelly-color': settings.color }}>
     {panel === 'none' && <button ref={jellyRef} className="jelly-button" style={!desktop && position ? { position: 'fixed', left: position.x, top: position.y } : undefined}
-      aria-label={voice.enabled ? 'Stop listening' : 'Start listening'} title={error || voiceError ? `${error || voiceError} · Right-click → Open chat for details` : 'Click to mute or unmute · Drag to move · Right-click for controls'}
+      aria-label={voice.enabled ? 'Stop listening' : 'Start listening'} title={error || voiceError || retryNotice ? `${error || voiceError || retryNotice} · Right-click → Open chat for details` : 'Click to mute or unmute · Drag to move · Right-click for controls'}
       onContextMenu={showMenu} onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerEnd} onPointerCancel={pointerEnd} onLostPointerCapture={e => { if (drag.current) pointerEnd(e); }}
       onClick={e => { if (e.detail === 0) toggleListening(); }} onKeyDown={e => { if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) showMenu(e); }}>
       <Jelly phase={phase} dragging={dragging} tilt={tilt} />
-      <span className="sr-only" role="status">{error || (phase === 'listening' ? 'I’m listening' : phase === 'speaking' ? 'Speaking' : phase === 'thinking' ? 'Thinking' : phase === 'starting' ? 'Connecting to your microphone' : phase === 'muted' ? 'Microphone muted' : 'Tap to talk')}</span>
+      <span className="sr-only" role="status">{error || (phase === 'listening' ? 'I’m listening' : phase === 'speaking' ? 'Speaking' : phase === 'starting' ? 'Connecting to your microphone' : phase === 'muted' ? 'Microphone muted' : 'Tap to talk')}</span>
     </button>}
     {menu && <><div className="menu-dismiss" onPointerDown={() => setMenu(null)} /><div ref={menuRef} className="context-menu" role="menu" aria-label="Companion controls" style={{ left: menu.x, top: menu.y }} onKeyDown={e => {
       if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) {
@@ -326,15 +396,17 @@ function App() {
       {error && <p role="alert">{error}</p>}<div className="welcome-hints"><span>Click to talk</span><span>Drag to move</span><span>Right-click for more</span></div>
       <small>{desktop ? 'Free, local voice. You can mute the mic at any time from the right-click or tray menu.' : 'Visual preview. Windows voice and desktop actions need the Windows download.'}</small>
     </section>}
-    {['command', 'response'].includes(panel) && <section className="response-card" aria-label="Conversation"><header><span className="eyebrow">{error ? 'LET’S FIX THAT' : busy ? 'THINKING…' : voice.enabled ? 'LET’S TALK' : 'AT YOUR SERVICE'}</span><button aria-label="Back to companion" onClick={() => openPanel('none')}><X size={17} /></button></header>
+    {['command', 'response'].includes(panel) && <section className="response-card" aria-label="Conversation"><header><span className="eyebrow">{error ? 'LET’S FIX THAT' : voice.enabled ? 'LET’S TALK' : 'JARVIS'}</span><button aria-label="Back to companion" onClick={() => openPanel('none')}><X size={17} /></button></header>
       <div className="response-content">{(busy || voice.phase === 'speaking' || voice.enabled) && <button className="outline-button" onClick={() => openPanel('command')}>Stop conversation</button>}{(error || message) && <p className={`response ${error ? 'error' : ''}`} role={error ? 'alert' : 'status'}>{error || message}</p>}
       {streamText && !error && <p className="response response-stream" aria-live="off">{streamText}</p>}
       {!message && !error && !busy && <p className="response-idle">Ask a question or give a command.</p>}
-      {receipt && <details className="request-receipt"><summary>Last request</summary><dl>
+      {receipt && <details className="request-receipt" open={receipt.route === 'retry' || undefined}><summary>Last request</summary><dl>
         <dt>{receipt.source === 'voice' ? 'Heard' : 'Typed'}</dt><dd>{receipt.input}</dd>
-        <dt>Handled by</dt><dd>{receipt.route === 'model' ? 'Local AI' : 'Offline command'}</dd>
+        {receipt.interpreted && <><dt>Interpreted as</dt><dd>{receipt.interpreted}</dd></>}
+        <dt>Recognized by</dt><dd>{receipt.source === 'typed' ? 'Keyboard' : receipt.online ? 'Online Whisper' : 'Windows speech'}</dd>
+        <dt>Handled by</dt><dd>{receipt.route === 'retry' ? 'Asked to retry; not sent to AI' : receipt.route === 'model' ? 'Local AI' : 'Offline command'}</dd>
         {receipt.firstMs != null && <><dt>First text</dt><dd>{receipt.firstMs} ms</dd></>}
-        <dt>Answer ready</dt><dd>{receipt.elapsedMs} ms</dd>
+        {receipt.elapsedMs != null && <><dt>Answer ready</dt><dd>{receipt.elapsedMs} ms</dd></>}
       </dl></details>}
       {voiceError && <p className="field-hint" role="alert">{voiceError}</p>}
       {(error || voiceError) && <button className="panel-link" onClick={() => openPanel('settings')}>{voiceError ? 'Check voice settings' : 'Check microphone settings'} <ArrowRight size={14} /></button>}
@@ -362,6 +434,7 @@ function App() {
             <span>{folder}</span> <button className="outline-button" disabled={folderBusy} aria-label={'Remove ' + folder} onClick={() => changeFolders(folder)}>Remove</button>
           </div>)}
         </section>}
+        {desktop && <SpeechSettings settings={settings} status={status} update={update} refresh={refreshLocalSettings} />}
         {desktop && <LocalSetup onReady={refreshLocalSettings} autoStart={settings.manageLocalServices === true}
           onAutoStart={value => update({ manageLocalServices: value })} />}
         {desktop && <Toggle label="Read typed answers aloud" value={settings.speakTypedReplies} onChange={value => update({ speakTypedReplies: value })} />}
@@ -409,6 +482,47 @@ function Toggle({
   disabled
 }) {
   return <label className="toggle-row"><span>{label}</span><input type="checkbox" role="switch" checked={Boolean(value)} disabled={disabled} onChange={e => onChange(e.target.checked)} /><span className="toggle-track" /></label>;
+}
+function SpeechSettings({ settings, status, update, refresh }) {
+  const [key, setKey] = useState('');
+  const [online, setOnline] = useState(null);
+  const [note, setNote] = useState('');
+  const [working, setWorking] = useState(false);
+  useEffect(() => {
+    if (typeof window.jarvis.onlineStatus === 'function') window.jarvis.onlineStatus().then(setOnline).catch(() => {});
+  }, []);
+  const languages = [...new Set([settings.speechCulture, ...(status.recognizerLanguages || [])].filter(Boolean))];
+  async function manageKey(remove) {
+    setNote(''); setWorking(true);
+    try {
+      setOnline(remove ? await window.jarvis.removeOnlineKey() : await window.jarvis.saveOnlineKey(key));
+      setKey('');
+      if (remove) await refresh();
+      setNote(remove ? 'Online speech disabled and the key removed.' : 'Key saved to Windows secure storage.');
+    } catch (error) { setNote(error.message || 'Could not change the key.'); }
+    finally { setWorking(false); }
+  }
+  return <section className="setting-section speech-check" aria-label="Speech recognition">
+    <h3>Speech recognition</h3>
+    <label className="field-label" htmlFor="speech-culture">Windows speech language</label>
+    <select id="speech-culture" value={settings.speechCulture || ''} onChange={e => update({ speechCulture: e.target.value })}>
+      <option value="">Automatic{status.recognizerCulture ? ' · ' + status.recognizerCulture : ''}</option>
+      {languages.map(language => <option key={language} value={language}>{language}</option>)}
+    </select>
+    <p className="field-hint">Choose English (India), shown as en-IN, if it’s installed and works better for your mic or accent.</p>
+    <button className="outline-button" onClick={() => refresh(true).catch(error => setNote(error.message))}>Recheck speech languages</button>
+    {online?.available && <details><summary>Optional online transcription</summary>
+      <p className="field-hint">Only Talk once can upload a short mic clip to Groq Whisper. Normal listening stays offline. JARVIS has no billing setup and never upgrades your plan. Use a key from a Groq Free Plan account; it has usage limits. A key from a paid account can incur charges.</p>
+      <label className="field-label" htmlFor="online-speech-key">Groq Free Plan API key</label>
+      <input id="online-speech-key" type="password" value={key} onChange={e => setKey(e.target.value)} autoComplete="off" placeholder={online.configured ? 'Key saved' : 'gsk_…'} maxLength={164} />
+      <div className="ai-actions">
+        <button className="outline-button" disabled={working || !key.trim()} onClick={() => manageKey(false)}>Save API key</button>
+        {online.configured && <button className="outline-button" disabled={working} onClick={() => manageKey(true)}>Remove key</button>}
+      </div>
+      <Toggle label="Send Talk once clips to Groq" value={settings.onlineSpeech === true} disabled={!online.configured} onChange={value => update({ onlineSpeech: value })} />
+    </details>}
+    {note && <p role="status" className="field-hint">{note}</p>}
+  </section>;
 }
 function LocalSetup({ compact = false, onReady, autoStart = false, onAutoStart }) {
   const [current, setCurrent] = useState(null);

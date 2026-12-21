@@ -44,8 +44,14 @@ internal static class SpeechWorker
         return -1;
     }
 
-    private static RecognizerInfo SelectRecognizer(List<RecognizerInfo> installed)
+    private static RecognizerInfo SelectRecognizer(List<RecognizerInfo> installed, bool honorPreference = true)
     {
+        string requested = Environment.GetEnvironmentVariable("JARVIS_RECOGNIZER_CULTURE");
+        if (honorPreference && !String.IsNullOrWhiteSpace(requested))
+            return installed.Find(delegate(RecognizerInfo info)
+            {
+                return String.Equals(info.Culture.Name, requested, StringComparison.OrdinalIgnoreCase);
+            });
         int index = SelectRecognizerIndex(
             installed.ConvertAll(delegate(RecognizerInfo info) { return info.Culture; }),
             CultureInfo.CurrentCulture);
@@ -62,7 +68,8 @@ internal static class SpeechWorker
             CultureInfo.CurrentCulture.Name, languages.Count == 0 ? "none" : String.Join(", ", languages.ToArray()));
         return new Dictionary<string, object> {
             { "ok", selected != null }, { "message", message }, { "languages", languages },
-            { "selectedLanguage", selected == null ? "" : selected.Culture.Name }
+            { "selectedLanguage", selected == null ? "" : selected.Culture.Name },
+            { "culture", selected == null ? "" : selected.Culture.Name }
         };
     }
 
@@ -76,7 +83,7 @@ internal static class SpeechWorker
         {
             return info.Culture.TwoLetterISOLanguageName == "en";
         });
-        return SelectRecognizer(english);
+        return SelectRecognizer(english) ?? SelectRecognizer(english, false);
     }
 
     private static Grammar MakeInterruptGrammar(CultureInfo culture)
@@ -97,6 +104,49 @@ internal static class SpeechWorker
                { return String.Equals(phrase, result.Text, StringComparison.OrdinalIgnoreCase); });
     }
 
+    private const string CommandGrammarName = "JarvisLocalCommands";
+    private static readonly Dictionary<string, string> Commands = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+    {
+        { "hey Jarvis", "Hey Jarvis" },
+        { "hi Jarvis", "Hi Jarvis" },
+        { "hello Jarvis", "Hello Jarvis" },
+        { "Jarvis", "Jarvis" },
+        { "Jarvis are you there", "Jarvis, are you there" },
+        { "what time is it", "What time is it" },
+        { "Jarvis what time is it", "What time is it" },
+        { "what is the date", "What is the date" },
+        { "Jarvis what is the date", "What is the date" },
+        { "Jarvis open YouTube", "Open YouTube" }
+    };
+
+    private static Grammar MakeCommandGrammar(CultureInfo culture)
+    {
+        GrammarBuilder builder = new GrammarBuilder();
+        builder.Culture = culture;
+        builder.Append(new Choices(new List<string>(Commands.Keys).ToArray()));
+        Grammar grammar = new Grammar(builder);
+        grammar.Name = CommandGrammarName;
+        return grammar;
+    }
+
+    private static void WriteRecognition(RecognitionResult result, bool interruptOnly)
+    {
+        string raw = result.Text.Length > 5000 ? result.Text.Substring(0, 5000) : result.Text;
+        bool command = interruptOnly || (result.Grammar != null && result.Grammar.Name == CommandGrammarName);
+        string canonical;
+        if (interruptOnly) canonical = "Jarvis stop";
+        else if (!command || !Commands.TryGetValue(raw, out canonical)) canonical = raw;
+        double confidence = result.Confidence;
+        if (Double.IsNaN(confidence) || Double.IsInfinity(confidence)) confidence = 0;
+        var payload = new Dictionary<string, object>
+        {
+            { "type", "text" }, { "text", canonical }, { "confidence", Math.Max(0, Math.Min(1, confidence)) },
+            { "mode", command ? "command" : "dictation" }
+        };
+        if (!String.Equals(raw, canonical, StringComparison.Ordinal)) payload.Add("heard", raw);
+        Write(payload);
+    }
+
     private static void Listen(bool interruptOnly)
     {
         List<RecognizerInfo> installed = InstalledRecognizers();
@@ -115,7 +165,16 @@ internal static class SpeechWorker
             recognizer = new SpeechRecognitionEngine(selected);
             recognizer.SetInputToDefaultAudioDevice();
             if (interruptOnly) recognizer.LoadGrammar(MakeInterruptGrammar(selected.Culture));
-            else recognizer.LoadGrammar(new DictationGrammar());
+            else
+            {
+                recognizer.LoadGrammar(new DictationGrammar());
+                if (selected.Culture.TwoLetterISOLanguageName == "en")
+                {
+                    Grammar commands = MakeCommandGrammar(selected.Culture);
+                    commands.Priority = 1;
+                    recognizer.LoadGrammar(commands);
+                }
+            }
         }
         catch (Exception)
         {
@@ -126,21 +185,20 @@ internal static class SpeechWorker
 
         try
         {
-            Write(new Dictionary<string, object> { { "type", "ready" }, { "message", "Listening with the offline " + culture + " recognizer." } });
+            Write(new Dictionary<string, object> { { "type", "ready" }, { "message", "Listening with the offline " + culture + " recognizer." }, { "culture", culture } });
             while (true)
             {
                 RecognitionResult result = recognizer.Recognize(TimeSpan.FromSeconds(1));
                 if (interruptOnly)
                 {
                     if (!IsInterrupt(result)) continue;
-                    Write(new Dictionary<string, object> { { "type", "text" }, { "text", "Jarvis stop" } });
+                    WriteRecognition(result, true);
                     Write(new Dictionary<string, object> { { "type", "stopped" } });
                     return;
                 }
                 if (result != null && !String.IsNullOrWhiteSpace(result.Text))
                 {
-                    string text = result.Text.Length > 5000 ? result.Text.Substring(0, 5000) : result.Text;
-                    Write(new Dictionary<string, object> { { "type", "text" }, { "text", text } });
+                    WriteRecognition(result, false);
                 }
             }
         }

@@ -333,7 +333,7 @@ test('narrow view retains settings and has no horizontal overflow', async ({
 });
 
 test('desktop is transparent, keeps listening in the tray, and persists explicit mute', async ({ page }) => {
-  await page.setViewportSize({ width: 160, height: 180 });
+  await page.setViewportSize({ width: 140, height: 158 });
   await desktopMock(page);
   await page.goto('/');
   await expect(page.locator('html')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
@@ -584,4 +584,32 @@ test('jelly has a nonhuman face and exposes its listening state', async ({ page 
   await expect(page.locator('.jelly-face .jelly-mouth')).toHaveCount(1);
   await expect(page.getByRole('status')).toContainText('I’m listening');
   await expect(page.locator('.jelly-space')).toHaveClass(/listening/);
+});
+
+test('a misheard wake phrase asks to retry and never reaches Qwen', async ({ page }) => {
+  await desktopMock(page, { ...defaults, micEnabled: true, volume: 0 });
+  await page.goto('/');
+  await expect(page.getByRole('status')).toContainText('I’m listening');
+  await page.evaluate(() => window.speechListener({ type: 'text', text: 'Hey Thomas', mode: 'dictation', confidence: 0.43 }));
+  await expect(page.locator('.jelly-button')).toHaveAttribute('title', /didn’t catch/);
+  expect(await page.evaluate(() => window.calls.some(c => c[0] === 'execute'))).toBe(false);
+  await page.evaluate(() => window.navigateListener('command'));
+  await expect(page.getByText('Hey Thomas', { exact: true })).toBeVisible();
+  await expect(page.getByText('Asked to retry; not sent to AI')).toBeVisible();
+});
+
+test('a recognized JARVIS greeting uses canonical text and does not show a Thinking label', async ({ page }) => {
+  await desktopMock(page, { ...defaults, micEnabled: true, volume: 0 });
+  await page.goto('/');
+  await expect(page.getByRole('status')).toContainText('I’m listening');
+  await page.evaluate(() => {
+    window.jarvis.execute = (text) => {
+      window.calls.push(['execute', text]);
+      return new Promise(resolve => { window.finishSpeechTest = resolve; });
+    };
+    window.speechListener({ type: 'text', text: 'Hey Jervis', mode: 'command', confidence: 0.95 });
+  });
+  await expect.poll(() => page.evaluate(() => window.calls.some(c => c[0] === 'execute' && c[1] === 'Hey JARVIS'))).toBe(true);
+  await expect(page.getByRole('status')).not.toContainText('Thinking');
+  await page.evaluate(() => window.finishSpeechTest({ message: 'I’m here.', receipt: { route: 'local', elapsedMs: 4 } }));
 });

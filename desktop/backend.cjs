@@ -3,7 +3,7 @@
 const DEFAULT_SETTINGS = Object.freeze({
   color: '#9c92ff', voice: '', speechEngine: 'windows', neuralVoice: 'af_heart', rate: 0, volume: 80, alwaysOnTop: true,
   model: '', allowApps: true, allowWeb: true, allowClipboard: true,
-  allowNotes: true, preferredName: 'Boss', onboardingComplete: false, micEnabled: true, launchAtLogin: false, bargeIn: true, manageLocalServices: false, speakTypedReplies: false, searchFolders: Object.freeze([]),
+  allowNotes: true, preferredName: 'Boss', onboardingComplete: false, micEnabled: true, launchAtLogin: false, bargeIn: true, manageLocalServices: false, speakTypedReplies: false, speechCulture: '', onlineSpeech: false, searchFolders: Object.freeze([]),
 });
 const path = require('node:path');
 const { fileURLToPath } = require('node:url');
@@ -64,6 +64,8 @@ function validateSettings(partial, current = DEFAULT_SETTINGS) {
       if (typeof value !== 'string' || value.trim().length < 1 || value.trim().length > 40 || /[\x00-\x1f\x7f]/.test(value)) throw new Error('Name must be 1–40 characters without control characters.');
       next[key] = value.trim();
       continue;
+    } else if (key === 'speechCulture') {
+      if (typeof value !== 'string' || (value && !/^[a-z]{2,3}(?:-[a-z0-9]{2,8}){1,2}$/i.test(value))) throw new Error('Speech language is invalid.');
     } else if (key === 'searchFolders') {
       if (!Array.isArray(value) || value.length > 8 || value.some(folder => typeof folder !== 'string' || !folder.trim() || folder.length > 520 || /[\r\n\0]/.test(folder))) {
         throw new Error('Search folders must be selected in Settings.');
@@ -105,6 +107,9 @@ function makeSpeechEvent(line) {
     const value = JSON.parse(line);
     if (!value || !['ready', 'text', 'error', 'stopped'].includes(value.type)) return null;
     if (value.type === 'text' && (typeof value.text !== 'string' || value.text.length > 5_000)) return null;
+    if (value.confidence !== undefined && (!Number.isFinite(value.confidence) || value.confidence < 0 || value.confidence > 1)) return null;
+    if (value.mode !== undefined && !['command', 'dictation'].includes(value.mode)) return null;
+    if (value.heard !== undefined && (typeof value.heard !== 'string' || value.heard.length > 5_000)) return null;
     if (['error', 'ready'].includes(value.type) && typeof value.message !== 'string') return null;
     return value;
   } catch {

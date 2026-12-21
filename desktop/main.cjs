@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, BrowserWindow, clipboard, ipcMain, Menu, nativeImage, Tray, globalShortcut, shell, screen, Notification, powerMonitor, dialog } = require('electron');
+const { app, BrowserWindow, clipboard, ipcMain, Menu, nativeImage, Tray, globalShortcut, shell, screen, Notification, powerMonitor, dialog, safeStorage } = require('electron');
 const { spawn, execFileSync } = require('node:child_process');
 const { lookup } = require('node:dns/promises');
 const fs = require('node:fs/promises');
@@ -13,6 +13,9 @@ const {
   speechExecutablePath: getSpeechExecutablePath,
 } = require('./backend.cjs');
 
+const { createOnlineTranscriber } = require('./online-transcribe.cjs');
+const onlineTranscriber = createOnlineTranscriber();
+let onlineArmedUntil = 0;
 const { createLocalRuntime } = require('./local-runtime.cjs');
 const { prepareOllama, findOllamaExecutable } = require('./ollama-setup.cjs');
 const { prepareKokoro, findKokoro } = require('./kokoro-setup.cjs');
@@ -45,6 +48,7 @@ let study;
 let memory;
 let lastSpeechDiagnostics;
 let diagnosticsTask;
+let diagnosticsTaskCulture;
 let fileFinder;
 let interruptWorker;
 let oneShotAllowedUntil = 0;
@@ -60,7 +64,7 @@ let dragTimer;
 let dragSession;
 
 const PANEL_SIZE = Object.freeze({
-  none: [160, 180], listen: [160, 180], response: [360, 400], command: [360, 400],
+  none: [140, 158], listen: [140, 158], response: [360, 400], command: [360, 400],
   settings: [420, 620], admin: [420, 620], welcome: [420, 620],
 });
 
@@ -191,10 +195,18 @@ function speechLaunchError(error) {
   return 'Windows could not start the bundled speech helper. Try a freshly extracted copy of JARVIS.';
 }
 
-function runSpeech(operation, extra = [], input = '', timeoutMs = 8_000) {
+function recognizerEnv(culture = settings.speechCulture) {
+  const env = { ...process.env };
+  // An app preference, not an inherited developer environment setting, selects a locale.
+  if (culture) env.JARVIS_RECOGNIZER_CULTURE = culture;
+  else delete env.JARVIS_RECOGNIZER_CULTURE;
+  return env;
+}
+
+function runSpeech(operation, extra = [], input = '', timeoutMs = 8_000, culture = settings.speechCulture) {
   if (process.platform !== 'win32') return Promise.reject(new Error('Windows offline speech is available on Windows only.'));
   return new Promise((resolve, reject) => {
-    const child = spawn(speechExecutablePath(), speechArgs(operation, extra), { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(speechExecutablePath(), speechArgs(operation, extra), { env: recognizerEnv(culture), windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
     let settled = false;
@@ -223,22 +235,26 @@ function runSpeech(operation, extra = [], input = '', timeoutMs = 8_000) {
 }
 
 async function speechDiagnostics(refresh) {
-  if (!refresh && lastSpeechDiagnostics && Date.now() - lastSpeechDiagnostics.at < 60_000) return lastSpeechDiagnostics;
-  if (diagnosticsTask) return diagnosticsTask;
-  diagnosticsTask = (async () => {
+  const requested = settings.speechCulture;
+  if (!refresh && lastSpeechDiagnostics?.requested === requested && Date.now() - lastSpeechDiagnostics.at < 60_000) return lastSpeechDiagnostics;
+  if (diagnosticsTask && diagnosticsTaskCulture === requested) return diagnosticsTask;
+  diagnosticsTaskCulture = requested;
+  const task = (async () => {
     let recognition = { ok: false, message: 'Offline speech recognition is available on Windows only.' };
     let voices = [];
     if (process.platform === 'win32') {
-      const [rec, synth] = await Promise.allSettled([runSpeech('listen', ['--check']), runSpeech('voices')]);
+      const [rec, synth] = await Promise.allSettled([runSpeech('listen', ['--check'], '', 8_000, requested), runSpeech('voices')]);
       recognition = rec.status === 'fulfilled' ? rec.value : { ok: false, message: rec.reason.message };
       if (synth.status === 'fulfilled' && Array.isArray(synth.value.voices)) {
         voices = synth.value.voices.filter(voice => voice && typeof voice.name === 'string' && typeof voice.language === 'string');
       }
     }
-    lastSpeechDiagnostics = { at: Date.now(), recognition, voices };
-    return lastSpeechDiagnostics;
-  })().finally(() => { diagnosticsTask = null; });
-  return diagnosticsTask;
+    const result = { at: Date.now(), requested, recognition, voices };
+    if (settings.speechCulture === requested) lastSpeechDiagnostics = result;
+    return result;
+  })().finally(() => { if (diagnosticsTask === task) diagnosticsTask = null; });
+  diagnosticsTask = task;
+  return task;
 }
 
 async function getStatus(refreshSpeech = false) {
@@ -250,6 +266,8 @@ async function getStatus(refreshSpeech = false) {
     installerNameProvided,
     voices,
     speechAvailable: Boolean(recognition.ok),
+    recognizerCulture: typeof recognition.culture === 'string' ? recognition.culture : '',
+    recognizerLanguages: Array.isArray(recognition.languages) ? [...new Set(recognition.languages.filter(item => typeof item === 'string' && /^[a-z]{2,3}(?:-[a-z0-9]{2,8}){1,2}$/i.test(item)))] : [],
     startupSupported: startupOptions() !== null,
     ...(!recognition.ok ? { speechError: typeof recognition.message === 'string' ? recognition.message : 'Windows speech recognition is unavailable.' } : {}),
   };
@@ -270,6 +288,8 @@ function saveSettings(partial) {
       }
     }
     if (next.model !== settings.model || next.preferredName !== settings.preferredName) conversation.clear();
+    if (next.speechCulture !== settings.speechCulture) { stopListening(); stopInterruptListener(); }
+    if (!next.onlineSpeech && settings.onlineSpeech) { onlineArmedUntil = 0; onlineTranscriber.cancel(); }
     settings = next;
     if (!next.micEnabled) { oneShotAllowedUntil = 0; stopListening(); stopInterruptListener(); }
     if (!next.bargeIn) stopInterruptListener();
@@ -281,6 +301,46 @@ function saveSettings(partial) {
     if (startServices && !setupController) void startConfiguredServices();
     return getStatus();
   });
+}
+
+function onlineKeyPath() {
+  return path.join(app.getPath('userData'), 'online-speech.key');
+}
+
+async function onlineStatus() {
+  const available = process.platform === 'win32' && safeStorage.isEncryptionAvailable();
+  let configured = false;
+  if (available) {
+    try { configured = (await fs.stat(onlineKeyPath())).isFile(); } catch {}
+  }
+  return { available, configured };
+}
+
+async function saveOnlineKey(value) {
+  if (typeof value !== 'string' || !/^gsk_[A-Za-z0-9_-]{20,160}$/.test(value.trim())) throw new Error('Enter a Groq API key from your free account.');
+  if (process.platform !== 'win32' || !safeStorage.isEncryptionAvailable()) throw new Error('Secure Windows key storage is not available.');
+  await atomicWrite(onlineKeyPath(), safeStorage.encryptString(value.trim()));
+  return onlineStatus();
+}
+
+async function removeOnlineKey() {
+  onlineArmedUntil = 0;
+  onlineTranscriber.cancel();
+  await saveSettings({ onlineSpeech: false });
+  await fs.rm(onlineKeyPath(), { force: true });
+  return onlineStatus();
+}
+
+async function transcribeOnline(packet) {
+  if (!settings.onlineSpeech || !settings.onboardingComplete || Date.now() >= onlineArmedUntil) throw new Error('Start an online Talk once request first.');
+  onlineArmedUntil = 0;
+  if (!packet || !ArrayBuffer.isView(packet.bytes) || packet.bytes.byteLength < 1 || packet.bytes.byteLength > 1_048_576) throw new Error('That audio clip is too large or invalid.');
+  if (process.platform !== 'win32' || !safeStorage.isEncryptionAvailable()) throw new Error('Secure Windows key storage is not available.');
+  let key;
+  try { key = safeStorage.decryptString(await fs.readFile(onlineKeyPath())); }
+  catch { throw new Error('Add your Groq Free Plan API key in Speech recognition settings.'); }
+  // One deliberate shortcut invocation permits at most one short upload.
+  return onlineTranscriber.transcribe({ key, bytes: new Uint8Array(packet.bytes.buffer, packet.bytes.byteOffset, packet.bytes.byteLength), mime: packet.mime });
 }
 
 function localDataDir() {
@@ -600,6 +660,7 @@ function stopListening() {
 
 function stopVoiceAndDrag() {
   oneShotAllowedUntil = 0;
+  onlineArmedUntil = 0; onlineTranscriber.cancel();
   stopInterruptListener();
   invalidateReply();
   stopListening();
@@ -618,7 +679,7 @@ function startListening(mode) {
     let receivedReady = false;
     let rejected = false;
     let buffer = '';
-    const child = spawn(speechExecutablePath(), speechArgs('listen'), { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(speechExecutablePath(), speechArgs('listen'), { env: recognizerEnv(), windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     child.jarvisStopping = false;
     listener = child;
     const onceTimer = once ? setTimeout(() => { if (listener === child) stopListening(); }, 12_000) : null;
@@ -691,7 +752,7 @@ function stopInterruptListener() {
 function startInterruptListener() {
   stopInterruptListener();
   if (process.platform !== 'win32' || !settings.onboardingComplete || !settings.micEnabled || !settings.bargeIn || listener) return { ok: false };
-  const worker = spawn(speechExecutablePath(), speechArgs('listen', ['--interrupt']), { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+  const worker = spawn(speechExecutablePath(), speechArgs('listen', ['--interrupt']), { env: recognizerEnv(), windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
   interruptWorker = worker;
   worker.stdout.setEncoding('utf8');
   let buffer = '';
@@ -721,6 +782,7 @@ function startInterruptListener() {
 function pushToTalk() {
   if (!mainWindow || mainWindow.isDestroyed() || !settings.onboardingComplete) return;
   oneShotAllowedUntil = Date.now() + 7_000;
+  onlineArmedUntil = settings.onlineSpeech ? Date.now() + 25_000 : 0;
   mainWindow.showInactive();
   mainWindow.webContents.send('jarvis:navigate', 'push-to-talk');
 }
@@ -882,10 +944,10 @@ function showContextMenu() {
 
 function createWindow() {
   mainWindow = new BrowserWindow({
-    width: 160,
-    height: 180,
-    minWidth: 160,
-    minHeight: 180,
+    width: 140,
+    height: 158,
+    minWidth: 140,
+    minHeight: 158,
     maxWidth: 420,
     maxHeight: 620,
     frame: false,
@@ -998,6 +1060,11 @@ function registerIpc() {
   });
   trustedHandler('jarvis:ai-status', getAIStatus);
   trustedHandler('jarvis:local-setup-status', localSetupStatus);
+  trustedHandler('jarvis:online-status', onlineStatus);
+  trustedHandler('jarvis:save-online-key', saveOnlineKey);
+  trustedHandler('jarvis:remove-online-key', removeOnlineKey);
+  trustedHandler('jarvis:transcribe-online', transcribeOnline);
+  trustedHandler('jarvis:cancel-online', () => { onlineArmedUntil = 0; onlineTranscriber.cancel(); return { ok: true }; });
   trustedHandler('jarvis:start-local-setup', startLocalSetup);
   trustedHandler('jarvis:cancel-local-setup', cancelLocalSetup);
   trustedHandler('jarvis:clear-conversation', () => {
@@ -1050,6 +1117,7 @@ if (primaryInstance) app.whenReady().then(async () => {
 });
 
 app.on('before-quit', () => {
+  onlineArmedUntil = 0; onlineTranscriber.cancel();
   setupController?.abort();
   localRuntime.dispose();
   clearInterval(reminderTimer);
