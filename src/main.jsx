@@ -276,7 +276,7 @@ function App() {
     return () => { window.removeEventListener('blur', stop); if (desktop) window.jarvis.endDrag().catch(() => {}); };
   }, []);
   const voices = desktop ? status.voices || [] : browserVoices;
-  const phase = busy && voice.phase !== 'speaking' ? 'thinking' : desktop && settings.micEnabled === false && voice.phase !== 'speaking' ? 'muted' : voice.phase;
+  const phase = busy && voice.phase !== 'speaking' ? 'thinking' : desktop && settings.micEnabled === false && !voice.enabled && voice.phase !== 'speaking' ? 'muted' : voice.phase;
   return <main className={`${desktop ? 'native' : 'preview'} ${panel !== 'none' ? 'panel-open' : ''}`} style={{ '--jelly-color': settings.color }}>
     {panel === 'none' && <button ref={jellyRef} className="jelly-button" style={!desktop && position ? { position: 'fixed', left: position.x, top: position.y } : undefined}
       aria-label={voice.enabled ? 'Stop listening' : 'Start listening'} title={error ? `${error} · Right-click → Open chat for details` : 'Click to mute or unmute · Drag to move · Right-click for controls'}
