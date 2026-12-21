@@ -11,6 +11,9 @@ function subscribe(channel, callback) {
 
 contextBridge.exposeInMainWorld('jarvis', Object.freeze({
   getAIStatus: () => ipcRenderer.invoke('jarvis:ai-status'),
+  localSetupStatus: () => ipcRenderer.invoke('jarvis:local-setup-status'),
+  startLocalSetup: () => ipcRenderer.invoke('jarvis:start-local-setup'),
+  cancelLocalSetup: () => ipcRenderer.invoke('jarvis:cancel-local-setup'),
   clearConversation: () => ipcRenderer.invoke('jarvis:clear-conversation'),
   cancelReply: () => ipcRenderer.invoke('jarvis:cancel-reply'),
   getStatus: () => ipcRenderer.invoke('jarvis:get-status'),

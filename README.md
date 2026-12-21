@@ -4,7 +4,7 @@ A small, transparent, jelly-like presence on your Windows desktop. No dashboard,
 
 ## Run it on Windows
 
-**Portable executable:** download `JARVIS-Windows-x64` from a successful **Build Windows companion** workflow run on this repository’s Actions page, extract it, and run `JARVIS-Portable-0.5.0.exe`. No installation is required. Builds are unsigned; verify the source and follow your device’s security policy. An installer is also included for users who prefer it.
+**Portable executable:** download `JARVIS-Windows-x64` from a successful **Build Windows companion** workflow run on this repository’s Actions page, extract it, and run `JARVIS-Portable-0.6.0.exe`. No installation is required. Builds are unsigned; verify the source and follow your device’s security policy. An installer is also included for users who prefer it.
 
 **From source:** install Node.js 22 or newer, download/clone this repository, and double-click `Start-JARVIS.cmd`. On first run it installs the locked npm dependencies, builds the interface, and launches the companion. This requires internet access for the initial dependency installation, but normal voice and basic commands do not.
 
@@ -21,7 +21,7 @@ npx electron .
 
 Only a small animated jelly stays on your desktop—no permanent toolbar or dashboard. Click it to mute or unmute the mic, drag the jelly itself to move it (it stretches and settles as you drag), and right-click it for settings, typed commands, owner controls, hide, or quit. The tray menu provides the same controls.
 
-The installer asks what JARVIS should call you. On its first launch it says “Welcome, [name].” The portable version asks on first launch instead; “Boss” is the default. Change the name later in Settings. After setup, the local microphone starts with JARVIS by default. Right-click the jelly or use the tray menu to mute it; that choice survives restarts. You can also opt out at first launch of the portable version.
+The installer can prefill a name. Both builds show the first-launch setup so you can choose local AI and the natural voice before the first spoken greeting. “Boss” is the default name. Change the name later in Settings. After setup, the local microphone starts with JARVIS by default. Right-click the jelly or use the tray menu to mute it; that choice survives restarts. You can also opt out at first launch of the portable version.
 
 Keyboard shortcuts: **Ctrl+Shift+J** shows/hides JARVIS, **Ctrl+Shift+L** starts/stops listening, **Ctrl+Shift+S** opens settings, and **Ctrl+Shift+T** opens typed commands. **Escape** returns to just the jelly. Shortcuts work globally on Windows unless another application has claimed them; the tray and right-click menus remain available.
 
@@ -94,6 +94,12 @@ Use the Windows app’s voice or text box:
 - “Cancel reminder 1.”
 
 Use AM/PM or a full 24-hour time like 19:00. If you omit the day, JARVIS chooses the next occurrence and says the date and time back. Reminders do not require Ollama, Kokoro, or internet. They are saved locally in `reminders.json` in JARVIS’s app-data folder. Keep JARVIS running in the tray for on-time notifications. It checks for missed reminders after the computer wakes or the app is reopened; the app does not wake the computer or run while fully closed. Allow JARVIS notifications in Windows to see alerts.
+
+## One-step local AI and natural voice setup
+
+On 64-bit Windows, choose **Set up local AI and voice** on first launch or in Settings. JARVIS checks running services and known installations before it adds anything. After you approve, it uses Windows Package Manager where needed, downloads the light local Qwen 2.5 1.5B model only if it is missing, and prepares the CPU build of Kokoro. A clean setup can take several GB and needs internet during installation. No paid API or cloud account is required. Basic commands still work without this setup.
+
+When setup succeeds, JARVIS selects an available U.S. English male Kokoro voice, preferring Michael, and starts prepared local services on later launches. Owned services bind to loopback and are stopped when JARVIS quits; already running services are reused and not stopped. Switch off **Start configured local services with JARVIS** in Settings to disable future automatic launches. JARVIS does not download new dependencies on routine startup. It checks trusted standard locations and cannot reuse every custom install.
 
 ## Optional local AI
 

@@ -34,6 +34,10 @@ async function main() {
     await page.waitForFunction(() => Boolean(window.jarvis));
     const status = await page.evaluate(() => window.jarvis.getStatus());
     assert.equal(status.desktop, true);
+    const localSetup = await page.evaluate(() => window.jarvis.localSetupStatus());
+    assert.equal(localSetup.available, true);
+    assert.equal(localSetup.state, 'idle', 'Opening JARVIS must not start downloads by default');
+    assert.equal(localSetup.autoStart, false);
     assert.equal(status.settings.launchAtLogin, false);
     assert.equal(status.settings.bargeIn, true);
     assert.deepEqual(status.settings.searchFolders, []);
@@ -61,7 +65,7 @@ async function main() {
     assert.equal(await page.evaluate(() => ['showMenu', 'beginDrag', 'endDrag', 'setPanel', 'onNavigate'].every(name => typeof window.jarvis[name] === 'function')), true);
     await page.evaluate(() => window.jarvis.beginDrag());
     await page.evaluate(() => window.jarvis.endDrag());
-    if (!status.settings.onboardingComplete && !status.installerNameProvided) {
+    if (!status.settings.onboardingComplete) {
       await page.locator('#welcome-name').waitFor({ state: 'visible' });
       await page.evaluate(() => window.jarvis.saveSettings({ volume: 0 }));
       await page.locator('#welcome-name').fill('Smoke test');

@@ -13,6 +13,13 @@ const {
   speechExecutablePath: getSpeechExecutablePath,
 } = require('./backend.cjs');
 
+const { createLocalRuntime } = require('./local-runtime.cjs');
+const { prepareOllama, findOllamaExecutable } = require('./ollama-setup.cjs');
+const { prepareKokoro, findKokoro } = require('./kokoro-setup.cjs');
+const localRuntime = createLocalRuntime();
+let setupState = { state: 'idle', message: '' };
+let setupController = null;
+let autoStartTask = null;
 const { createStudyMode } = require('./study-mode.cjs');
 const { createFileFinder, normalizeSearchRoot } = require('./file-finder.cjs');
 const { createReminderStore } = require('./reminders.cjs');
@@ -251,6 +258,112 @@ function saveSettings(partial) {
     await persistSettings(snapshot);
     return getStatus();
   });
+}
+
+function localDataDir() {
+  return path.join(app.getPath('userData'), 'local-services');
+}
+
+function localSetupStatus() {
+  return { ...setupState, available: process.platform === 'win32' && process.arch === 'x64', autoStart: settings.manageLocalServices };
+}
+
+async function startLocalSetup() {
+  if (!localSetupStatus().available) throw new Error('Automatic local setup is available on 64-bit Windows.');
+  if (setupController) return localSetupStatus();
+  const controller = new AbortController();
+  setupController = controller;
+  setupState = { state: 'confirming', message: 'Waiting for your approval.' };
+  try {
+    const result = await dialog.showMessageBox(mainWindow, {
+      type: 'question',
+      title: 'Set up local AI and natural voice',
+      message: 'Let JARVIS check for and install missing local AI and voice components?',
+      detail: 'JARVIS checks before downloading. Setup may install Ollama and supporting tools through Windows Package Manager, and download Qwen, Kokoro, and Python packages. A fresh setup can use several GB. Continuing accepts the required package and source agreements. No subscriptions or cloud accounts. Basic commands work if you skip.',
+      buttons: ['Check and set up', 'Skip'],
+      defaultId: 1, cancelId: 1, noLink: true,
+    });
+    if (result.response !== 0 || controller.signal.aborted) {
+      setupController = null;
+      setupState = { state: 'idle', message: 'Setup skipped. No new downloads were started.' };
+      return localSetupStatus();
+    }
+  } catch (error) {
+    setupController = null;
+    throw error;
+  }
+  setupState = { state: 'running', message: 'Checking what is already installed.' };
+  void runLocalSetup(controller);
+  return localSetupStatus();
+}
+
+async function runLocalSetup(controller) {
+  const signal = controller.signal;
+  const report = step => {
+    if (controller === setupController && !signal.aborted) {
+      const message = typeof step === 'string' ? step : step?.message;
+      if (message) setupState = { state: 'running', message: message.slice(0, 500) };
+    }
+  };
+  try {
+    const { model } = await prepareOllama({ report, signal, ensureRunning: exe => localRuntime.start('ollama', exe, { signal }) });
+    signal.throwIfAborted();
+    report('Checking for a running Kokoro voice service.');
+    let speech = await localRuntime.probe('kokoro');
+    if (speech.state === 'unexpected') throw new Error('Port 8880 is in use by something other than Kokoro. Close that service and try again.');
+    if (speech.state !== 'ready') {
+      const dataDir = localDataDir();
+      await fs.mkdir(dataDir, { recursive: true });
+      const config = await prepareKokoro({ dataDir, report, signal });
+      signal.throwIfAborted();
+      report('Starting Kokoro on this computer.');
+      await localRuntime.start('kokoro', config, { signal });
+      speech = await localRuntime.probe('kokoro');
+    } else report('Reusing the running Kokoro service.');
+    signal.throwIfAborted();
+    const voices = speech.body?.voices || [];
+    const voice = voices.includes('am_michael') ? 'am_michael' : voices.find(v => typeof v === 'string' && /^am_[a-z0-9_]+$/.test(v));
+    if (!voice) throw new Error('Kokoro started but no U.S. English male voice is available.');
+    await saveSettings({ model: settings.model || model, speechEngine: 'neural', neuralVoice: voice, manageLocalServices: true });
+    setupState = { state: 'ready', message: 'Local AI and natural voice are ready.' };
+  } catch (error) {
+    setupState = signal.aborted
+      ? { state: 'idle', message: 'Setup canceled. Completed downloads can be reused.' }
+      : { state: 'error', message: String(error?.message || 'Local setup failed.').slice(0, 500) };
+  } finally {
+    if (controller === setupController) setupController = null;
+  }
+}
+
+function cancelLocalSetup() {
+  if (setupState.state === 'running') {
+    setupController?.abort();
+    setupState = { state: 'canceling', message: 'Canceling setup. Completed downloads are kept.' };
+  }
+  return localSetupStatus();
+}
+
+function startConfiguredServices() {
+  if (!settings.manageLocalServices || !localSetupStatus().available || setupController) return;
+  if (autoStartTask) return autoStartTask;
+  autoStartTask = (async () => {
+    const failures = [];
+    for (const name of ['ollama', 'kokoro']) {
+      if (!settings.manageLocalServices) break;
+      try {
+        if ((await localRuntime.probe(name)).state === 'ready') continue;
+        const config = name === 'ollama' ? await findOllamaExecutable() : await findKokoro({ dataDir: localDataDir() });
+        if (!config) throw new Error('Use local setup in Settings to repair it.');
+        await localRuntime.start(name, config);
+      } catch (error) { failures.push(name === 'ollama' ? 'Ollama' : 'Kokoro'); }
+    }
+    if (!setupController && settings.manageLocalServices) {
+      setupState = failures.length
+        ? { state: 'error', message: failures.join(' and ') + ' did not start. Open Settings and run local setup to repair.' }
+        : { state: 'ready', message: 'Local AI and natural voice are ready.' };
+    }
+  })().finally(() => { autoStartTask = null; });
+  return autoStartTask;
 }
 
 async function getAIStatus() {
@@ -590,7 +703,12 @@ async function speak(request) {
       try { return await neuralSpeech.synthesize({ text: request.text, voice: settings.neuralVoice, rate: checked.rate, fast: settings.speechEngine === 'auto' }); }
       catch (error) {
         if (error.name === 'AbortError') return { ok: true, canceled: true };
-        if (settings.speechEngine === 'neural') return { ok: false, message: error.message };
+        if (settings.speechEngine === 'neural') {
+          const message = /fetch|connect|timed out/i.test(error.message)
+            ? 'Kokoro could not speak. Run local setup in Settings or switch to the Windows voice.'
+            : error.message;
+          return { ok: false, message };
+        }
       }
     }
     if (process.platform !== 'win32') return { ok: false, message: 'Start local Kokoro for neural speech, or use Windows for the built-in voice.' };
@@ -826,6 +944,9 @@ function registerIpc() {
     return result;
   });
   trustedHandler('jarvis:ai-status', getAIStatus);
+  trustedHandler('jarvis:local-setup-status', localSetupStatus);
+  trustedHandler('jarvis:start-local-setup', startLocalSetup);
+  trustedHandler('jarvis:cancel-local-setup', cancelLocalSetup);
   trustedHandler('jarvis:clear-conversation', () => {
     invalidateReply(); conversation.clear(); return { ok: true };
   });
@@ -858,6 +979,10 @@ if (primaryInstance) app.whenReady().then(async () => {
   createWindow();
   createTray();
   registerIpc();
+  if (settings.manageLocalServices) {
+    setupState = { state: 'starting', message: 'Starting local AI and natural voice.' };
+    void startConfiguredServices();
+  }
   powerMonitor.on('resume', checkReminders);
   reminderTimer = setInterval(checkReminders, 5_000);
   void checkReminders();
@@ -872,6 +997,8 @@ if (primaryInstance) app.whenReady().then(async () => {
 });
 
 app.on('before-quit', () => {
+  setupController?.abort();
+  localRuntime.dispose();
   clearInterval(reminderTimer);
   stopVoiceAndDrag();
   globalShortcut.unregisterAll();

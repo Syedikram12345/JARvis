@@ -3,7 +3,8 @@ export function useVoice({
   desktop,
   onText,
   settings,
-  onError
+  onError,
+  onOutputError = onError
 }) {
   const [phase, setPhase] = useState('idle');
   const [enabled, setEnabled] = useState(false);
@@ -20,11 +21,13 @@ export function useVoice({
   const callbacks = useRef({
     onText,
     onError,
+    onOutputError,
     settings
   });
   callbacks.current = {
     onText,
     onError,
+    onOutputError,
     settings
   };
   async function pause() {
@@ -195,7 +198,7 @@ export function useVoice({
         });
       }
     } catch (error) {
-      if (generation === current.current.speechGeneration) callbacks.current.onError(error.message || 'Speech output failed. Check Conversation & voice in Settings.');
+      if (generation === current.current.speechGeneration) callbacks.current.onOutputError(error.message || 'Speech output failed. Check Conversation & voice in Settings.');
     } finally {
       if (generation === current.current.speechGeneration) {
         if (desktop) void window.jarvis.stopInterruptListener?.()?.catch(() => {});

@@ -35,6 +35,7 @@ function App() {
   const [panel, setPanel] = useState('none');
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
+  const [voiceError, setVoiceError] = useState('');
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
   const [confirmation, setConfirmation] = useState(null);
@@ -58,7 +59,7 @@ function App() {
   const jellyRef = useRef(null);
   const initialized = useRef(false);
   const previousPanel = useRef('none');
-  const voice = useVoice({ desktop, settings, onText: text => submit(text, 'voice'), onError: setError });
+  const voice = useVoice({ desktop, settings, onText: text => submit(text, 'voice'), onError: setError, onOutputError: setVoiceError });
   const [browserVoices, setBrowserVoices] = useState([]);
   useEffect(() => { if (panelBody.current) panelBody.current.scrollTop = 0; }, [panel]);
   useEffect(() => {
@@ -85,9 +86,9 @@ function App() {
     busyRef.current = true; setBusy(true); setError('');
     try {
       const chosen = preferredName.trim() || 'Boss';
-      const next = await persist({ preferredName: chosen, onboardingComplete: true, ...(desktop && !live.current.installerNameProvided ? { micEnabled } : {}) });
+      const next = await persist({ preferredName: chosen, onboardingComplete: true, ...(desktop ? { micEnabled } : {}) });
       setName(chosen); setPanel('none');
-      await voice.speak(`Welcome, ${chosen}.`);
+      if (desktop && next.speechEngine === 'neural') await voice.speak(`Welcome, ${chosen}.`);
       if (desktop && next.micEnabled === true) await voice.start();
     } catch (e) { setError(e.message || 'Could not save your name.'); }
     finally { busyRef.current = false; setBusy(false); }
@@ -99,13 +100,8 @@ function App() {
         if (initialized.current) return;
         initialized.current = true;
         setStatus(next); setSettings(next.settings); setWelcomeMic(next.settings.micEnabled !== false); setName(next.settings.preferredName || 'Boss'); setModel(next.settings.model || '');
-        if (!next.settings.onboardingComplete) {
-          if (desktop && next.installerNameProvided) {
-            // Wait for the selected voice and volume to reach the voice hook.
-            setPanel('welcome');
-            setTimeout(() => live.current.welcome(next.settings.preferredName || 'Boss'), 0);
-          } else setPanel('welcome');
-        } else if (desktop && next.settings.micEnabled === true) await voice.start();
+        if (!next.settings.onboardingComplete) setPanel('welcome');
+        else if (desktop && next.settings.micEnabled === true) await voice.start();
       } catch (e) { setError(e.message); }
     }
     initialize();
@@ -120,7 +116,7 @@ function App() {
       if (desktop) await window.jarvis.cancelReply();
       setConfirmation(null);
     }
-    setMenu(null); setSaved('');
+    setMenu(null); setSaved(''); setVoiceError('');
     if (next !== 'command') setError('');
     await voice.stop(); setPanel(next);
     if (desktop && live.current.settings.micEnabled === true && ['none', 'command'].includes(next)) await voice.start();
@@ -180,7 +176,7 @@ function App() {
     if (next === 'hide') { setMenu(null); if (!desktop || !live.current.settings.micEnabled) return voice.stop(); return; }
     if (['none', 'settings', 'admin', 'command', 'welcome'].includes(next)) return openPanel(next);
   }
-  live.current = { settings, panel, welcome, navigate, openPanel, toggleListening, installerNameProvided: status.installerNameProvided };
+  live.current = { settings, panel, welcome, navigate, openPanel, toggleListening };
   useEffect(() => desktop ? window.jarvis.onNavigate(next => live.current.navigate(next).catch(e => setError(e.message))) : undefined, []);
   useEffect(() => {
     const keys = e => {
@@ -221,7 +217,7 @@ function App() {
     }
     if (command === 'open settings') return openPanel('settings');
     const id = ++requestId.current;
-    setError(''); busyRef.current = true; setBusy(true); setInput('');
+    setError(''); setVoiceError(''); busyRef.current = true; setBusy(true); setInput('');
     try {
       await voice.pause();
       let result;
@@ -276,10 +272,17 @@ function App() {
     return () => { window.removeEventListener('blur', stop); if (desktop) window.jarvis.endDrag().catch(() => {}); };
   }, []);
   const voices = desktop ? status.voices || [] : browserVoices;
+  async function refreshLocalSettings() {
+    if (desktop) {
+      const next = await window.jarvis.getStatus();
+      setSettings(next.settings);
+      setStatus(next);
+    }
+  }
   const phase = busy && voice.phase !== 'speaking' ? 'thinking' : desktop && settings.micEnabled === false && !voice.enabled && voice.phase !== 'speaking' ? 'muted' : voice.phase;
   return <main className={`${desktop ? 'native' : 'preview'} ${panel !== 'none' ? 'panel-open' : ''}`} style={{ '--jelly-color': settings.color }}>
     {panel === 'none' && <button ref={jellyRef} className="jelly-button" style={!desktop && position ? { position: 'fixed', left: position.x, top: position.y } : undefined}
-      aria-label={voice.enabled ? 'Stop listening' : 'Start listening'} title={error ? `${error} · Right-click → Open chat for details` : 'Click to mute or unmute · Drag to move · Right-click for controls'}
+      aria-label={voice.enabled ? 'Stop listening' : 'Start listening'} title={error || voiceError ? `${error || voiceError} · Right-click → Open chat for details` : 'Click to mute or unmute · Drag to move · Right-click for controls'}
       onContextMenu={showMenu} onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerEnd} onPointerCancel={pointerEnd} onLostPointerCapture={e => { if (drag.current) pointerEnd(e); }}
       onClick={e => { if (e.detail === 0) toggleListening(); }} onKeyDown={e => { if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) showMenu(e); }}>
       <Jelly phase={phase} dragging={dragging} tilt={tilt} />
@@ -302,12 +305,14 @@ function App() {
       <h1>Hello, Boss.</h1><p>I’m JARVIS. What should I call you?</p>
       <form onSubmit={e => { e.preventDefault(); welcome(name, welcomeMic); }}><label className="field-label" htmlFor="welcome-name">Your name or nickname</label><input id="welcome-name" autoFocus maxLength={40} value={name} onChange={e => setName(e.target.value)} placeholder="Boss" /><button className="primary-button" disabled={busy}>Make yourself at home <ArrowRight size={16} /></button></form>
       {desktop && <label className="field-hint"><input type="checkbox" checked={welcomeMic} onChange={e => setWelcomeMic(e.target.checked)} disabled={busy} /> Keep the microphone on while JARVIS is running</label>}
+      {desktop && <LocalSetup compact onReady={refreshLocalSettings} />}
       {error && <p role="alert">{error}</p>}<div className="welcome-hints"><span>Click to talk</span><span>Drag to move</span><span>Right-click for more</span></div>
       <small>{desktop ? 'Free, local voice. You can mute the mic at any time from the right-click or tray menu.' : 'Visual preview. Windows voice and desktop actions need the Windows download.'}</small>
     </section>}
     {['command', 'response'].includes(panel) && <section className="response-card" aria-label="Conversation"><header><span className="eyebrow">{error ? 'LET’S FIX THAT' : busy ? 'THINKING…' : voice.enabled ? 'LET’S TALK' : 'AT YOUR SERVICE'}</span><button aria-label="Back to companion" onClick={() => openPanel('none')}><X size={17} /></button></header>
       <div className="response-content">{(busy || voice.phase === 'speaking' || voice.enabled) && <button className="outline-button" onClick={() => openPanel('command')}>Stop conversation</button>}{(error || message) && <p className={`response ${error ? 'error' : ''}`} role={error ? 'alert' : 'status'}>{error || message}</p>}
-      {error && <button className="panel-link" onClick={() => openPanel('settings')}>Check microphone settings <ArrowRight size={14} /></button>}
+      {voiceError && <p className="field-hint" role="alert">{voiceError}</p>}
+      {(error || voiceError) && <button className="panel-link" onClick={() => openPanel('settings')}>{voiceError ? 'Check voice settings' : 'Check microphone settings'} <ArrowRight size={14} /></button>}
       {confirmation && <div className="confirmation"><p>{confirmation.label}</p><button disabled={busy} onClick={() => submit('confirm')}>Confirm</button><button disabled={busy} onClick={() => submit('cancel')}>Cancel</button></div>}</div>
       <form className="command-form" onSubmit={e => { e.preventDefault(); submit(input); }}><input autoFocus aria-label="Your command" placeholder="Ask me something…" maxLength={5000} value={input} onChange={e => setInput(e.target.value)} /><button aria-label="Send command" disabled={busy || !input.trim()}><ArrowRight size={18} /></button></form>
     </section>}
@@ -332,6 +337,8 @@ function App() {
             <span>{folder}</span> <button className="outline-button" disabled={folderBusy} aria-label={'Remove ' + folder} onClick={() => changeFolders(folder)}>Remove</button>
           </div>)}
         </section>}
+        {desktop && <LocalSetup onReady={refreshLocalSettings} autoStart={settings.manageLocalServices === true}
+          onAutoStart={value => update({ manageLocalServices: value })} />}
         <AISettings settings={settings} update={update} onClear={async () => { await voice.stop(); await window.jarvis.clearConversation(); setMessage(''); setConfirmation(null); }} />
         <section className="setting-section"><h3>Find your voice.</h3><label className="field-label" htmlFor="voice">Installed voice</label><select id="voice" value={settings.voice} onChange={e => update({
               voice: e.target.value
@@ -376,6 +383,52 @@ function Toggle({
   disabled
 }) {
   return <label className="toggle-row"><span>{label}</span><input type="checkbox" role="switch" checked={Boolean(value)} disabled={disabled} onChange={e => onChange(e.target.checked)} /><span className="toggle-track" /></label>;
+}
+function LocalSetup({ compact = false, onReady, autoStart = false, onAutoStart }) {
+  const [current, setCurrent] = useState(null);
+  const [error, setError] = useState('');
+  const [working, setWorking] = useState(false);
+  const onReadyRef = useRef(onReady);
+  const lastState = useRef('');
+  onReadyRef.current = onReady;
+  const backend = desktop && typeof window.jarvis.localSetupStatus === 'function';
+  useEffect(() => {
+    if (!backend) return;
+    let active = true;
+    let timer;
+    const refresh = async () => {
+      try {
+        const next = await window.jarvis.localSetupStatus();
+        if (!active) return;
+        setCurrent(next);
+        if (next.state === 'ready' && lastState.current !== 'ready') void onReadyRef.current?.().catch(() => {});
+        lastState.current = next.state;
+      } catch { /* A closed native window can stop responding. */ }
+      if (active) timer = setTimeout(refresh, 1100);
+    };
+    void refresh();
+    return () => { active = false; clearTimeout(timer); };
+  }, [backend]);
+  if (!backend || !current?.available) return null;
+  const running = ['running', 'confirming', 'canceling'].includes(current.state);
+  async function start() {
+    setWorking(true); setError('');
+    try { setCurrent(await window.jarvis.startLocalSetup()); }
+    catch (e) { setError(e.message || 'Could not start local setup.'); }
+    finally { setWorking(false); }
+  }
+  async function cancel() {
+    try { setCurrent(await window.jarvis.cancelLocalSetup()); }
+    catch (e) { setError(e.message || 'Could not stop setup.'); }
+  }
+  return <section className={compact ? 'setting-section welcome-setup' : 'setting-section'} aria-label="Local AI and voice setup">
+    {!compact && <h3>Set up AI and natural voice</h3>}
+    <p className="field-hint">JARVIS checks for Ollama, Qwen and Kokoro first. It only adds what’s missing after you approve. A fresh setup can download several GB.</p>
+    <button className="outline-button" onClick={start} disabled={working || running || current.state === 'starting'}>{current.state === 'ready' ? 'Check local setup again' : 'Set up local AI and voice'}</button>
+    {current.state === 'running' && <button className="outline-button" onClick={cancel}>Cancel setup</button>}
+    {(!compact || running || error) && (current.message || error) && <p role={error || current.state === 'error' ? 'alert' : 'status'} className="field-hint">{error || current.message}</p>}
+    {!compact && onAutoStart && <Toggle label="Start configured local services with JARVIS" value={autoStart} onChange={onAutoStart} disabled={running || (!autoStart && current.state !== 'ready')} />}
+  </section>;
 }
 function AISettings({ settings, update, onClear }) {
   const [connection, setConnection] = useState(null);

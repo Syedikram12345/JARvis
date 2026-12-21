@@ -193,6 +193,7 @@ async function desktopMock(page, initial = defaults, installerNameProvided = fal
   await page.addInitScript(({ initial, installerNameProvided }) => {
     let settings = initial;
     window.calls = [];
+    let localSetup = { available: true, state: 'idle', message: '' };
     window.jarvis = {
       getStatus: async () => ({
         desktop: true,
@@ -212,6 +213,16 @@ async function desktopMock(page, initial = defaults, installerNameProvided = fal
           voices: []
         };
       },
+      ...(initial.setupFeature ? {
+        localSetupStatus: async () => localSetup,
+        startLocalSetup: async () => {
+          window.calls.push(['local setup']);
+          localSetup = { available: true, state: 'ready', message: 'Local AI and natural voice are ready.' };
+          settings = { ...settings, model: 'qwen2.5:1.5b', speechEngine: 'neural', neuralVoice: 'am_michael', manageLocalServices: true };
+          return localSetup;
+        },
+        cancelLocalSetup: async () => localSetup,
+      } : {}),
       getAIStatus: async () => ({ chat: { available: true, models: ['qwen3:4b'], selectedModel: 'qwen3:4b' }, speech: { available: true, voices: ['af_heart', 'am_adam'] } }),
       clearConversation: async () => window.calls.push(['clearConversation']),
       cancelReply: async () => window.calls.push(['cancelReply']),
@@ -353,15 +364,13 @@ test('first launch asks for a name once, then stays jelly-only', async ({ page }
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('jarvis.preferences')).preferredName)).toBe('Alex');
 });
 
-test('installer name is greeted automatically only on first launch', async ({ page }) => {
+test('installer name is prefilled and first launch does not default to a Windows greeting', async ({ page }) => {
   await desktopMock(page, { ...defaults, onboardingComplete: false, preferredName: 'Alex', volume: 80 }, true);
   await page.goto('/');
-  await expect.poll(() => page.evaluate(() => window.calls.filter(c => c[0] === 'speak').length)).toBe(1);
-  expect(await page.evaluate(() => window.calls.find(c => c[0] === 'speak')[1].text)).toBe('Welcome, Alex.');
+  await expect(page.getByRole('textbox', { name: 'Your name or nickname' })).toHaveValue('Alex');
+  await page.getByRole('button', { name: 'Make yourself at home' }).click();
   await expect(page.locator('.jelly-button')).toBeVisible();
-  await page.evaluate(() => window.navigateListener('settings'));
-  await page.getByRole('button', { name: 'Back to companion' }).click();
-  expect(await page.evaluate(() => window.calls.filter(c => c[0] === 'speak').length)).toBe(1);
+  expect(await page.evaluate(() => window.calls.some(c => c[0] === 'speak'))).toBe(false);
 });
 
 test('drag squishes the jelly without starting the microphone; right-click exposes controls', async ({ page }) => {
@@ -519,4 +528,29 @@ test('the stop-only speech event interrupts a reply and restores normal listenin
   const calls = await page.evaluate(() => window.calls);
   expect(calls).toContainEqual(['barge start']);
   expect(calls).toContainEqual(['barge stop']);
+});
+
+test('first launch offers local setup but does not start it until asked', async ({ page }) => {
+  await desktopMock(page, { ...defaults, onboardingComplete: false, setupFeature: true });
+  await page.goto('/');
+  const setup = page.getByRole('button', { name: 'Set up local AI and voice' });
+  await expect(setup).toBeVisible();
+  expect(await page.evaluate(() => window.calls.some(c => c[0] === 'local setup'))).toBe(false);
+  await setup.click();
+  await expect(page.getByRole('button', { name: 'Check local setup again' })).toBeVisible();
+  expect(await page.evaluate(() => window.calls.filter(c => c[0] === 'local setup').length)).toBe(1);
+});
+
+test('a speech failure leaves the text answer readable', async ({ page }) => {
+  await desktopMock(page, { ...defaults, volume: 80 });
+  await page.goto('/');
+  await page.evaluate(() => {
+    window.jarvis.speak = async () => ({ ok: false, message: 'Kokoro could not speak.' });
+    window.jarvis.execute = async () => ({ message: 'It is 3 PM.' });
+    window.navigateListener('command');
+  });
+  await page.getByRole('textbox', { name: 'Your command' }).fill('What time is it?');
+  await page.getByRole('button', { name: 'Send command' }).click();
+  await expect(page.getByText('It is 3 PM.')).toBeVisible();
+  await expect(page.getByRole('alert')).toHaveText('Kokoro could not speak.');
 });
