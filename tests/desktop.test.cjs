@@ -17,7 +17,7 @@ test('offline settings default to no hosted model or API key and validate every 
   assert.deepEqual(DEFAULT_SETTINGS, {
     color: '#9c92ff', voice: '', speechEngine: 'auto', neuralVoice: 'af_heart', rate: 0, volume: 80, alwaysOnTop: true,
     model: '', allowApps: true, allowWeb: true, allowClipboard: true, allowNotes: true,
-    preferredName: 'Boss', onboardingComplete: false, micEnabled: true,
+    preferredName: 'Boss', onboardingComplete: false, micEnabled: true, launchAtLogin: false, bargeIn: true, searchFolders: [],
   });
   assert.deepEqual(validateSettings({ color: '#12abEF', model: 'llama3.2:latest', allowApps: false }), {
     ...DEFAULT_SETTINGS, color: '#12abEF', model: 'llama3.2:latest', allowApps: false,
@@ -25,8 +25,8 @@ test('offline settings default to no hosted model or API key and validate every 
   for (const value of [
     { color: 'purple' }, { voice: 'voice\nname' }, { rate: 11 }, { volume: -1 },
     { speechEngine: 'cloud' }, { neuralVoice: '../voice' }, { model: 'model; arbitrary command' }, { allowWeb: 'yes' }, { preferredName: '' },
-    { preferredName: 'x'.repeat(41) }, { preferredName: 'bad\nname' }, { onboardingComplete: 'yes' }, { micEnabled: 'yes' },
-  ]) assert.throws(() => validateSettings(value), /invalid|between|hex|true or false|Name/);
+    { preferredName: 'x'.repeat(41) }, { preferredName: 'bad\nname' }, { onboardingComplete: 'yes' }, { micEnabled: 'yes' }, { searchFolders: 'bad' }, { launchAtLogin: 'yes' }, { bargeIn: null },
+  ]) assert.throws(() => validateSettings(value), /invalid|between|hex|true or false|Name|Search folders/);
   assert.equal(validateSettings({ preferredName: '  Ada  ' }).preferredName, 'Ada');
   assert.deepEqual(validateSettings({ unrelated: 'ignored' }), { ...DEFAULT_SETTINGS });
 });
@@ -42,6 +42,8 @@ test('installer registry names are trimmed and validated before first-run onboar
 
 test('speech helper accepts only fixed operations and the recognizer check argument', () => {
   assert.deepEqual(speechArgs('listen', ['--check']), ['--listen', '--check']);
+  assert.deepEqual(speechArgs('listen', ['--interrupt']), ['--listen', '--interrupt']);
+  assert.throws(() => speechArgs('speak', ['--interrupt']), /Invalid speech arguments/);
   assert.deepEqual(speechArgs('voices'), ['--voices']);
   assert.deepEqual(speechArgs('speak'), ['--speak']);
   assert.throws(() => speechArgs('listen', ['--command']), /Invalid speech arguments/);

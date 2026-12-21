@@ -34,6 +34,20 @@ async function main() {
     await page.waitForFunction(() => Boolean(window.jarvis));
     const status = await page.evaluate(() => window.jarvis.getStatus());
     assert.equal(status.desktop, true);
+    assert.equal(status.settings.launchAtLogin, false);
+    assert.equal(status.settings.bargeIn, true);
+    assert.deepEqual(status.settings.searchFolders, []);
+    const blockedSearchFolder = await page.evaluate(() => window.jarvis.saveSettings({ searchFolders: ['C:/'] }));
+    assert.deepEqual(blockedSearchFolder.settings.searchFolders, [], 'Only the native picker may grant a search folder.');
+    const noRootSearch = await page.evaluate(() => window.jarvis.execute('Find my syllabus'));
+    assert.match(noRootSearch.message, /folder/i);
+    const study = await page.evaluate(() => window.jarvis.execute('Start study mode'));
+    assert.match(study.message, /25-minute focus timer/);
+    const quiz = await page.evaluate(() => window.jarvis.execute('Start quiz'));
+    assert.match(quiz.message, /question/i);
+    const stopStudy = await page.evaluate(() => window.jarvis.execute('Stop study mode'));
+    assert.match(stopStudy.message, /Study timer stopped/);
+
     const greeting = await page.evaluate(() => window.jarvis.execute('Hey Jarvis'));
     assert.ok(greeting.message.length > 0);
     assert.doesNotMatch(greeting.message, /could not reach|unavailable|install|error/i);
@@ -69,12 +83,13 @@ async function main() {
     assert.deepEqual(compactSize, [160, 180]);
     assert.equal((await page.evaluate(() => window.jarvis.execute('What time is it?'))).confirmation, undefined);
     const reminder = await page.evaluate(() => window.jarvis.execute('Remind me in one hour to run Windows smoke'));
-    assert.match(reminder.message, /Reminder 1 set for .*run Windows smoke/);
+    assert.match(reminder.message, /Reminder \d+ set for .*run Windows smoke/);
     const reminderFile = await app.evaluate(({ app }) => app.getPath('userData'));
     const reminderData = JSON.parse(await fs.readFile(path.join(reminderFile, 'reminders.json'), 'utf8'));
     assert.equal(reminderData.items[0].task, 'run Windows smoke');
-    assert.match((await page.evaluate(() => window.jarvis.execute('List reminders'))).message, /^1: run Windows smoke/);
-    assert.equal((await page.evaluate(() => window.jarvis.execute('Cancel reminder 1'))).message, 'Canceled reminder 1.');
+    assert.match((await page.evaluate(() => window.jarvis.execute('List reminders'))).message, /^\d+: run Windows smoke/);
+    const reminderId = reminderData.items[0].id;
+    assert.equal((await page.evaluate(id => window.jarvis.execute('Cancel reminder ' + id), reminderId)).message, `Canceled reminder ${reminderId}.`);
     assert.equal((await page.evaluate(() => window.jarvis.execute('List reminders'))).message, 'You have no pending reminders.');
     await page.evaluate(() => window.jarvis.saveSettings({ allowApps: false, color: '#7bd9b1', preferredName: 'Ada', onboardingComplete: true }));
     const denied = await page.evaluate(() => window.jarvis.execute('Open calculator'));

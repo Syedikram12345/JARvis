@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, BrowserWindow, clipboard, ipcMain, Menu, nativeImage, Tray, globalShortcut, shell, screen, Notification, powerMonitor } = require('electron');
+const { app, BrowserWindow, clipboard, ipcMain, Menu, nativeImage, Tray, globalShortcut, shell, screen, Notification, powerMonitor, dialog } = require('electron');
 const { spawn, execFileSync } = require('node:child_process');
 const { lookup } = require('node:dns/promises');
 const fs = require('node:fs/promises');
@@ -13,6 +13,8 @@ const {
   speechExecutablePath: getSpeechExecutablePath,
 } = require('./backend.cjs');
 
+const { createStudyMode } = require('./study-mode.cjs');
+const { createFileFinder, normalizeSearchRoot } = require('./file-finder.cjs');
 const { createReminderStore } = require('./reminders.cjs');
 const { createConversation } = require('./conversation.cjs');
 const { createNeuralSpeech } = require('./neural-speech.cjs');
@@ -31,6 +33,11 @@ let confirmations;
 let replyGeneration = 0;
 let pendingConfirmationId = null;
 let engine;
+let study;
+let fileFinder;
+let interruptWorker;
+let oneShotAllowedUntil = 0;
+const folderQueue = createSerialQueue();
 let reminderStore;
 let reminderTimer;
 let checkingReminders = false;
@@ -215,6 +222,7 @@ async function getStatus() {
     installerNameProvided,
     voices,
     speechAvailable: Boolean(recognition.ok),
+    startupSupported: startupOptions() !== null,
     ...(!recognition.ok ? { speechError: typeof recognition.message === 'string' ? recognition.message : 'Windows speech recognition is unavailable.' } : {}),
   };
 }
@@ -222,9 +230,20 @@ async function getStatus() {
 function saveSettings(partial) {
   return settingsWriteQueue.run(async () => {
     const next = validateSettings(partial, settings);
+    if (next.launchAtLogin !== settings.launchAtLogin) {
+      const startup = startupOptions();
+      if (!startup) throw new Error('Windows startup is available in the packaged app only.');
+      try {
+        app.setLoginItemSettings({ ...startup, openAtLogin: next.launchAtLogin });
+        if (app.getLoginItemSettings(startup).openAtLogin !== next.launchAtLogin) throw new Error('Windows did not accept the setting.');
+      } catch {
+        throw new Error('Could not change launch at startup. Check Windows Settings → Apps → Startup.');
+      }
+    }
     if (next.model !== settings.model || next.preferredName !== settings.preferredName) conversation.clear();
     settings = next;
-    if (!next.micEnabled) stopListening();
+    if (!next.micEnabled) { oneShotAllowedUntil = 0; stopListening(); stopInterruptListener(); }
+    if (!next.bargeIn) stopInterruptListener();
     refreshTrayMenu();
     invalidateReply();
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setAlwaysOnTop(settings.alwaysOnTop);
@@ -247,7 +266,53 @@ function initializeEngine() {
     write: contents => atomicWrite(reminderPath, contents),
     notify: showReminder,
   });
-  engine = createCommandEngine({ reminders: reminderStore, saveNote, chat: (text, source) => conversation.chat(text, { ...settings }, source) });
+  study = createStudyMode({
+    reminders: reminderStore,
+    canOpenNotes: async () => {
+      if (!settings.allowNotes) return false;
+      try { return (await fs.lstat(studyNotesPath())).isFile(); } catch { return false; }
+    },
+  });
+  fileFinder = createFileFinder({ getRoots: () => settings.searchFolders, openPath: file => shell.openPath(file) });
+  engine = createCommandEngine({
+    reminders: reminderStore, saveNote,
+    extraCommands: async text => await study.execute(text) || await fileFinder.execute(text),
+    chat: (text, source) => conversation.chat(text, { ...settings }, source) });
+}
+
+function startupOptions() {
+  if (!app.isPackaged || process.platform !== 'win32') return null;
+  const file = process.env.PORTABLE_EXECUTABLE_FILE || process.execPath;
+  return path.win32.isAbsolute(file) ? { path: file, args: [], name: 'JARVIS' } : null;
+}
+
+function studyNotesPath() {
+  return path.join(app.getPath('userData'), 'notes.txt');
+}
+
+function addSearchFolder() {
+  return folderQueue.run(async () => {
+    const selection = await dialog.showOpenDialog(mainWindow, {
+      title: 'Choose a local folder JARVIS may search by filename',
+      properties: ['openDirectory'],
+    });
+    if (selection.canceled || !selection.filePaths.length) return { folders: [...settings.searchFolders] };
+    const root = await normalizeSearchRoot(selection.filePaths[0]);
+    const existing = settings.searchFolders;
+    if (!existing.some(p => process.platform === 'win32' ? p.toLowerCase() === root.toLowerCase() : p === root)) {
+      if (existing.length >= 8) throw new Error('You can add up to eight folders. Remove one first.');
+      await saveSettings({ searchFolders: [...existing, root] });
+    }
+    return { folders: [...settings.searchFolders] };
+  });
+}
+
+function removeSearchFolder(folder) {
+  return folderQueue.run(async () => {
+    if (typeof folder !== 'string' || !settings.searchFolders.includes(folder)) return { folders: [...settings.searchFolders] };
+    await saveSettings({ searchFolders: settings.searchFolders.filter(item => item !== folder) });
+    return { folders: [...settings.searchFolders] };
+  });
 }
 
 function showReminder(item) {
@@ -318,6 +383,13 @@ async function execute(text, source) {
 }
 
 async function runAction(action) {
+  if (action.type === 'openFoundFile') return fileFinder.open(action.id);
+  if (action.type === 'openStudyNotes') {
+    if (!settings.allowNotes || !(await fs.lstat(studyNotesPath())).isFile()) throw new Error('Local study notes are unavailable.');
+    const error = await shell.openPath(studyNotesPath());
+    if (error) throw new Error('Windows could not open the notes.');
+    return 'Opened your local JARVIS notes.';
+  }
   if (action.type === 'saveNote') {
     if (typeof action.text !== 'string' || !action.text.trim() || action.text.length > 4_000) throw new Error('Invalid note.');
     await saveNote(action.text);
@@ -369,14 +441,19 @@ function stopListening() {
 }
 
 function stopVoiceAndDrag() {
+  oneShotAllowedUntil = 0;
+  stopInterruptListener();
   invalidateReply();
   stopListening();
   stopSpeaking();
   endDrag();
 }
 
-function startListening() {
-  if (!settings.micEnabled || !settings.onboardingComplete) return Promise.reject(new Error('The microphone is muted. Unmute it first.'));
+function startListening(mode) {
+  const once = mode === 'once' && oneShotAllowedUntil > Date.now();
+  if (!settings.onboardingComplete || (!settings.micEnabled && !once)) return Promise.reject(new Error('The microphone is muted. Unmute it first.'));
+  if (once) oneShotAllowedUntil = 0;
+
   if (process.platform !== 'win32') return Promise.reject(new Error('Offline microphone listening is supported on Windows only.'));
   if (listener && listener.exitCode === null) return Promise.resolve({ ok: true });
   return new Promise((resolve, reject) => {
@@ -386,16 +463,19 @@ function startListening() {
     const child = spawn(speechExecutablePath(), speechArgs('listen'), { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     child.jarvisStopping = false;
     listener = child;
+    const onceTimer = once ? setTimeout(() => { if (listener === child) stopListening(); }, 12_000) : null;
     child.stdout.setEncoding('utf8');
     child.stderr.setEncoding('utf8');
     let stderr = '';
     const startupTimer = setTimeout(() => {
       if (!receivedReady && !rejected) {
         rejected = true;
+        if (listener === child) stopListening();
         reject(new Error(stderr.trim() || 'No response from Windows speech recognition. Check your microphone and Windows speech settings.'));
       }
     }, 12_000);
     child.stdout.on('data', (chunk) => {
+      if (listener !== child || child.jarvisStopping) return;
       buffer = (buffer + chunk).slice(-32_000);
       let lineEnd;
       while ((lineEnd = buffer.indexOf('\n')) >= 0) {
@@ -413,19 +493,28 @@ function startListening() {
           reject(new Error(event.message));
         }
         emitSpeech(event);
+        if (once && event.type === 'text') {
+          if (listener === child) stopListening();
+          return;
+        }
       }
     });
     child.stderr.on('data', (chunk) => { stderr = (stderr + chunk).slice(-4_000); });
     child.on('error', () => {
       clearTimeout(startupTimer);
-      listener = null;
+      clearTimeout(onceTimer);
+      if (listener === child) listener = null;
       if (!rejected) { rejected = true; reject(new Error('The bundled Windows speech helper is unavailable. Run npm run build:speech, then restart the desktop app.')); }
       else emitSpeech({ type: 'error', message: 'The bundled Windows speech helper is unavailable.' });
     });
     child.on('close', (code) => {
       clearTimeout(startupTimer);
+      clearTimeout(onceTimer);
       if (listener === child) listener = null;
-      if (child.jarvisStopping) return;
+      if (child.jarvisStopping) {
+        if (!receivedReady && !rejected) reject(new Error('Listening canceled.'));
+        return;
+      }
       if (!receivedReady && !rejected) {
         rejected = true;
         reject(new Error(stderr.trim() || `Speech recognition stopped before starting (exit ${code}). Check microphone access and installed Windows speech languages.`));
@@ -433,6 +522,49 @@ function startListening() {
       if (receivedReady) emitSpeech({ type: 'stopped' });
     });
   });
+}
+
+function stopInterruptListener() {
+  const worker = interruptWorker;
+  interruptWorker = null;
+  if (worker && !worker.killed) worker.kill();
+}
+
+function startInterruptListener() {
+  stopInterruptListener();
+  if (process.platform !== 'win32' || !settings.onboardingComplete || !settings.micEnabled || !settings.bargeIn || listener) return { ok: false };
+  const worker = spawn(speechExecutablePath(), speechArgs('listen', ['--interrupt']), { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+  interruptWorker = worker;
+  worker.stdout.setEncoding('utf8');
+  let buffer = '';
+  worker.stdout.on('data', chunk => {
+    if (interruptWorker !== worker) return;
+    buffer = (buffer + chunk).slice(-32_000);
+    const lines = buffer.split('\n');
+    buffer = lines.pop();
+    for (const line of lines) {
+      const event = makeSpeechEvent(line.trim());
+      if (event?.type === 'text' && event.text === 'Jarvis stop') {
+        stopInterruptListener();
+        stopSpeaking();
+        emitSpeech({ type: 'interrupt' });
+        return;
+      }
+    }
+  });
+  const limit = setTimeout(() => { if (interruptWorker === worker) stopInterruptListener(); }, 180_000);
+  limit.unref();
+  const cleanup = () => { clearTimeout(limit); if (interruptWorker === worker) interruptWorker = null; };
+  worker.on('error', cleanup);
+  worker.on('close', cleanup);
+  return { ok: true };
+}
+
+function pushToTalk() {
+  if (!mainWindow || mainWindow.isDestroyed() || !settings.onboardingComplete) return;
+  oneShotAllowedUntil = Date.now() + 7_000;
+  mainWindow.showInactive();
+  mainWindow.webContents.send('jarvis:navigate', 'push-to-talk');
 }
 
 function stopSpeaking() {
@@ -565,6 +697,7 @@ function showContextMenu() {
   if (!mainWindow || mainWindow.isDestroyed()) return { ok: false };
   Menu.buildFromTemplate([
     { label: settings.micEnabled ? 'Mute microphone' : 'Unmute microphone', click: () => showWindow('listen') },
+    { label: 'Talk once', click: pushToTalk },
     { label: 'Open chat', click: () => showWindow('command') },
     { type: 'separator' },
     { label: 'Settings', click: () => showWindow('settings') },
@@ -644,7 +777,8 @@ function createWindow() {
   });
   if (process.env.JARVIS_DEV_URL) mainWindow.loadURL(process.env.JARVIS_DEV_URL);
   else mainWindow.loadFile(path.join(app.getAppPath(), 'dist', 'index.html'));
-  mainWindow.on('closed', () => { mainWindow = null; });
+  mainWindow.webContents.on('render-process-gone', stopVoiceAndDrag);
+  mainWindow.on('closed', () => { stopVoiceAndDrag(); mainWindow = null; });
 }
 
 function createTray() {
@@ -659,6 +793,7 @@ function refreshTrayMenu() {
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: 'Show', click: () => showWindow('none') },
     { label: settings.micEnabled ? 'Mute microphone' : 'Unmute microphone', click: () => showWindow('listen') },
+    { label: 'Talk once', click: pushToTalk },
     { label: 'Settings', click: () => showWindow('settings') },
     { label: 'Admin', click: () => showWindow('admin') },
     { type: 'separator' },
@@ -668,7 +803,13 @@ function refreshTrayMenu() {
 
 function registerIpc() {
   trustedHandler('jarvis:get-status', getStatus);
-  trustedHandler('jarvis:save-settings', saveSettings);
+  trustedHandler('jarvis:save-settings', patch => {
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw new Error('Settings must be an object.');
+    const { searchFolders, ...safePatch } = patch;
+    return saveSettings(safePatch);
+  });
+  trustedHandler('jarvis:add-search-folder', addSearchFolder);
+  trustedHandler('jarvis:remove-search-folder', removeSearchFolder);
   trustedHandler('jarvis:execute', execute);
   trustedHandler('jarvis:confirm', async (id) => {
     const generation = replyGeneration;
@@ -694,6 +835,8 @@ function registerIpc() {
   trustedHandler('jarvis:start-listening', startListening);
   trustedHandler('jarvis:stop-listening', () => { stopListening(); return { ok: true }; });
   trustedHandler('jarvis:speak', speak);
+  trustedHandler('jarvis:start-interrupt-listener', startInterruptListener);
+  trustedHandler('jarvis:stop-interrupt-listener', () => { stopInterruptListener(); return { ok: true }; });
   trustedHandler('jarvis:stop-speaking', () => { stopSpeaking(); return { ok: true }; });
   trustedHandler('jarvis:set-panel', resizePanel);
   trustedHandler('jarvis:show-menu', showContextMenu);
@@ -719,6 +862,7 @@ if (primaryInstance) app.whenReady().then(async () => {
   reminderTimer = setInterval(checkReminders, 5_000);
   void checkReminders();
   globalShortcut.register('Control+Shift+J', () => mainWindow?.isVisible() ? hideWindow() : showWindow('none'));
+  globalShortcut.register('Control+Shift+Space', pushToTalk);
   globalShortcut.register('Control+Shift+L', () => showWindow('listen'));
   globalShortcut.register('Control+Shift+S', () => showWindow('settings'));
   globalShortcut.register('Control+Shift+T', () => showWindow('command'));

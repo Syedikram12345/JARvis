@@ -4,7 +4,7 @@ import { ArrowRight, Check, ChevronLeft, Command, Mic, Power, Settings, Shield, 
 import { useVoice } from './voice';
 import './styles.css';
 const desktop = Boolean(window.jarvis);
-const defaults = { color: '#9c92ff', voice: '', rate: 0, volume: 80, alwaysOnTop: true, model: '', speechEngine: 'auto', neuralVoice: 'af_heart', allowApps: true, allowWeb: true, allowClipboard: true, allowNotes: true, preferredName: 'Boss', onboardingComplete: false, micEnabled: true };
+const defaults = { color: '#9c92ff', voice: '', rate: 0, volume: 80, alwaysOnTop: true, model: '', speechEngine: 'auto', neuralVoice: 'af_heart', allowApps: true, allowWeb: true, allowClipboard: true, allowNotes: true, preferredName: 'Boss', onboardingComplete: false, micEnabled: true, launchAtLogin: false, bargeIn: true, searchFolders: [] };
 const colors = [
   { name: 'Iris', value: '#9c92ff' }, { name: 'Glacier', value: '#72cbe8' },
   { name: 'Jade', value: '#7bd9b1' }, { name: 'Rose', value: '#ed9eb8' }, { name: 'Amber', value: '#e8bc7c' }
@@ -42,6 +42,8 @@ function App() {
   const [name, setName] = useState(settings.preferredName);
   const [welcomeMic, setWelcomeMic] = useState(true);
   const micChanging = useRef(false);
+  const pushChanging = useRef(false);
+  const [folderBusy, setFolderBusy] = useState(false);
   const [model, setModel] = useState('');
   const [menu, setMenu] = useState(null);
   const [dragging, setDragging] = useState(false);
@@ -145,7 +147,35 @@ function App() {
     const enabled = desktop && typeof live.current.settings.micEnabled === 'boolean' ? live.current.settings.micEnabled : voice.enabled;
     await setMicrophone(!enabled);
   }
+  async function pushToTalk() {
+    if (!desktop || !live.current.settings.onboardingComplete || pushChanging.current) return;
+    pushChanging.current = true;
+    setError('');
+    setMenu(null);
+    try {
+      if (busyRef.current) {
+        requestId.current++; busyRef.current = false; setBusy(false); setConfirmation(null);
+        await window.jarvis.cancelReply();
+      }
+      await voice.stop();
+      setPanel('none');
+      await voice.start({ once: live.current.settings.micEnabled !== true });
+    } catch (error) { setError(error.message || 'Push-to-talk could not start.'); }
+    finally { pushChanging.current = false; }
+  }
+  async function changeFolders(remove) {
+    if (!desktop || folderBusy) return;
+    setSaved('');
+    setFolderBusy(true);
+    try {
+      const { folders } = remove ? await window.jarvis.removeSearchFolder(remove) : await window.jarvis.addSearchFolder();
+      setSettings(prev => ({ ...prev, searchFolders: folders }));
+      setSaved('Search folders updated.');
+    } catch (error) { setSaved(error.message || 'Could not update search folders.'); }
+    finally { setFolderBusy(false); }
+  }
   async function navigate(next) {
+    if (next === 'push-to-talk') return pushToTalk();
     if (next === 'toggle-listen' || next === 'listen') return toggleListening();
     if (next === 'hide') { setMenu(null); if (!desktop || !live.current.settings.micEnabled) return voice.stop(); return; }
     if (['none', 'settings', 'admin', 'command', 'welcome'].includes(next)) return openPanel(next);
@@ -172,7 +202,12 @@ function App() {
     const text = raw.trim();
     if (!text || busyRef.current) return;
     const command = text.replace(/[.!?]+$/, '').toLowerCase().replace(/^(?:(?:hey|hi|hello)[, ]+)?jarvis\b[, ]*(?:please\s+)?/i, '').trim();
-    const showReply = source !== 'voice' || ['command', 'response'].includes(live.current.panel);
+    const showReply = source !== 'voice' || (desktop && live.current.settings.micEnabled === false) || ['command', 'response'].includes(live.current.panel);
+    if (['stop', 'stop talking'].includes(command)) {
+      await voice.interrupt();
+      voice.resume();
+      return;
+    }
     if (/^(?:open|show)(?: the)? (?:chat|chat box|conversation)$/.test(command)) return openPanel('command');
     if (/^(?:close|hide)(?: the)? (?:chat|chat box|conversation)$/.test(command)) return openPanel('none');
     if (['stop listening', 'go to sleep', 'mute microphone', 'mute the microphone'].includes(command)) { await setMicrophone(false); setPanel('none'); return; }
@@ -283,6 +318,20 @@ function App() {
               }} onClick={() => update({
                 color: c.value
               })}>{settings.color === c.value && <Check size={17} />}</button>)}</div></section>
+        {desktop && <section className="setting-section" aria-label="Windows startup and voice controls">
+          <h3>Startup and voice controls</h3>
+          <Toggle label="Launch at Windows sign-in" value={settings.launchAtLogin === true} onChange={value => update({ launchAtLogin: value })} disabled={!status.startupSupported} />
+          <Toggle label="Let ‘Jarvis, stop’ interrupt speech" value={settings.bargeIn !== false} onChange={value => update({ bargeIn: value })} />
+          <p className="field-hint">Ctrl+Shift+Space interrupts and starts listening. If muted, it listens for one request only and then mutes again.</p>
+        </section>}
+        {desktop && <section className="setting-section" aria-label="File search folders">
+          <h3>Private file search</h3>
+          <p className="field-hint">JARVIS looks at filenames only in the local folders you choose. Say “Find my syllabus,” then “Open result one.”</p>
+          <button className="outline-button" disabled={folderBusy} onClick={() => changeFolders()}>Add search folder</button>
+          {(settings.searchFolders || []).map(folder => <div className="field-hint" key={folder} style={{ overflowWrap: 'anywhere' }}>
+            <span>{folder}</span> <button className="outline-button" disabled={folderBusy} aria-label={'Remove ' + folder} onClick={() => changeFolders(folder)}>Remove</button>
+          </div>)}
+        </section>}
         <AISettings settings={settings} update={update} onClear={async () => { await voice.stop(); await window.jarvis.clearConversation(); setMessage(''); setConfirmation(null); }} />
         <section className="setting-section"><h3>Find your voice.</h3><label className="field-label" htmlFor="voice">Installed voice</label><select id="voice" value={settings.voice} onChange={e => update({
               voice: e.target.value
@@ -305,7 +354,7 @@ function App() {
         <section className="setting-section"><Toggle label="Stay above other windows" value={settings.alwaysOnTop} disabled={!desktop} onChange={value => update({
               alwaysOnTop: value
             })} /><p>{desktop ? 'Drag the jelly itself. Ctrl+Shift+J brings JARVIS back.' : 'Available in the Windows companion, not this preview.'}</p></section>
-        <section className="setting-section shortcuts"><h3>At your fingertips.</h3><p>Right-click the jelly for everything else.</p><dl><dt>Show / hide</dt><dd>Ctrl Shift J</dd><dt>Listen / stop</dt><dd>Ctrl Shift L</dd><dt>Settings</dt><dd>Ctrl Shift S</dd><dt>Open chat</dt><dd>Ctrl Shift T</dd><dt>Back to jelly</dt><dd>Esc</dd></dl></section><button className="panel-link" onClick={() => openPanel('admin')}><Shield size={16} /> Owner controls <ArrowRight size={15} /></button>
+        <section className="setting-section shortcuts"><h3>At your fingertips.</h3><p>Right-click the jelly for everything else.</p><dl><dt>Show / hide</dt><dd>Ctrl Shift J</dd><dt>Listen / stop</dt><dd>Ctrl Shift L</dd><dt>Talk once / interrupt</dt><dd>Ctrl Shift Space</dd><dt>Settings</dt><dd>Ctrl Shift S</dd><dt>Open chat</dt><dd>Ctrl Shift T</dd><dt>Back to jelly</dt><dd>Esc</dd></dl></section><button className="panel-link" onClick={() => openPanel('admin')}><Shield size={16} /> Owner controls <ArrowRight size={15} /></button>
       </> : <>
         <div className="owner-notice"><Shield size={19} /><p>These controls apply only to this computer. They are not a remote admin service or an authentication boundary. Anyone using this Windows account can change them.</p></div>
         <section className="setting-section"><h3>Decide what’s allowed.</h3><p>Actions still ask for confirmation. Changing a permission cancels any pending action.</p>{[['allowApps', 'Open supported applications'], ['allowWeb', 'Open websites & web searches'], ['allowClipboard', 'Write to clipboard'], ['allowNotes', 'Save local notes']].map(([key, label]) => <Toggle key={key} label={label} value={settings[key]} disabled={!desktop} onChange={value => update({

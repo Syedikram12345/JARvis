@@ -227,7 +227,8 @@ async function desktopMock(page, initial = defaults, installerNameProvided = fal
         window.speechListener = listener;
         return () => {};
       },
-      startListening: async () => {
+      startListening: async (mode) => {
+        window.calls.push(['startListening', mode]);
         window.speechListener({
           type: 'ready'
         });
@@ -484,4 +485,38 @@ test('an enabled Windows microphone starts automatically and a voice mute is sav
   await page.evaluate(() => window.speechListener({ type: 'text', text: 'Jarvis, mute microphone' }));
   await expect(page.getByRole('status')).toContainText('Microphone muted');
   expect(await page.evaluate(() => window.calls.some(c => c[0] === 'settings' && c[1].micEnabled === false))).toBe(true);
+});
+
+test('one-shot push-to-talk temporarily listens without changing a saved mute', async ({ page }) => {
+  await desktopMock(page, { ...defaults, micEnabled: false });
+  await page.goto('/');
+  await expect(page.getByRole('status')).toContainText('Microphone muted');
+  await page.evaluate(() => window.navigateListener('push-to-talk'));
+  await expect(page.getByRole('status')).toContainText('I’m listening');
+  await page.evaluate(() => window.speechListener({ type: 'text', text: 'Open calculator' }));
+  await expect(page.getByRole('button', { name: 'Confirm', exact: true })).toBeVisible();
+  const calls = await page.evaluate(() => window.calls);
+  expect(calls).toContainEqual(['startListening', 'once']);
+  expect(calls.filter(c => c[0] === 'settings' && 'micEnabled' in c[1])).toHaveLength(0);
+  await page.evaluate(() => window.navigateListener('none'));
+  await expect(page.getByRole('status')).toContainText('Microphone muted');
+});
+
+test('the stop-only speech event interrupts a reply and restores normal listening', async ({ page }) => {
+  await desktopMock(page, { ...defaults, micEnabled: true, bargeIn: true, volume: 80 });
+  await page.goto('/');
+  await expect(page.getByRole('status')).toContainText('I’m listening');
+  await page.evaluate(() => {
+    window.jarvis.startInterruptListener = async () => window.calls.push(['barge start']);
+    window.jarvis.stopInterruptListener = async () => window.calls.push(['barge stop']);
+    window.jarvis.speak = () => new Promise(resolve => { window.finishFakeSpeech = resolve; });
+    window.jarvis.stopSpeaking = async () => { window.finishFakeSpeech?.({ ok: true, canceled: true }); };
+    window.speechListener({ type: 'text', text: 'Open calculator' });
+  });
+  await expect.poll(() => page.evaluate(() => Boolean(window.finishFakeSpeech))).toBe(true);
+  await page.evaluate(() => window.speechListener({ type: 'interrupt' }));
+  await expect(page.getByRole('status')).toContainText('I’m listening');
+  const calls = await page.evaluate(() => window.calls);
+  expect(calls).toContainEqual(['barge start']);
+  expect(calls).toContainEqual(['barge stop']);
 });

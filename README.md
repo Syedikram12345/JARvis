@@ -4,7 +4,7 @@ A small, transparent, jelly-like presence on your Windows desktop. No dashboard,
 
 ## Run it on Windows
 
-**Portable executable:** download `JARVIS-Windows-x64` from a successful **Build Windows companion** workflow run on this repository’s Actions page, extract it, and run `JARVIS-Portable-0.4.0.exe`. No installation is required. Builds are unsigned; verify the source and follow your device’s security policy. An installer is also included for users who prefer it.
+**Portable executable:** download `JARVIS-Windows-x64` from a successful **Build Windows companion** workflow run on this repository’s Actions page, extract it, and run `JARVIS-Portable-0.5.0.exe`. No installation is required. Builds are unsigned; verify the source and follow your device’s security policy. An installer is also included for users who prefer it.
 
 **From source:** install Node.js 22 or newer, download/clone this repository, and double-click `Start-JARVIS.cmd`. On first run it installs the locked npm dependencies, builds the interface, and launches the companion. This requires internet access for the initial dependency installation, but normal voice and basic commands do not.
 
@@ -35,7 +35,7 @@ Windows speech recognition and speech synthesis use `System.Speech` through a sm
 4. Open JARVIS settings and choose **Test microphone**. This measures live input locally and stops automatically; it never sends audio anywhere.
 5. Choose an installed voice and **Test voice**. Unmute the microphone from the jelly menu if it is muted.
 
-If no recognizer is installed, the program shows a setup error instead of pretending it is listening. Recognition pauses during replies to avoid hearing itself. Say **stop listening** or click the microphone button to stop. Voice is not speaker authentication; turn it off around untrusted audio.
+If no recognizer is installed, the program shows a setup error instead of pretending it is listening. Full dictation pauses during replies. With voice interruption enabled, only the local “Jarvis, stop” grammar is active while it speaks. Say **stop listening** or click the microphone button to stop. Voice is not speaker authentication; turn it off around untrusted audio.
 
 The browser preview is different: it cannot access Windows speech APIs or operate your PC. It uses the browser’s speech-recognition service where supported; that service may require internet or be disabled. Embedded previews may also block microphone permission. Open the preview in its own browser tab or use the Windows companion. The microphone meter can distinguish blocked/no audio input from a failing browser speech service.
 
@@ -75,6 +75,14 @@ Opening an app/site or changing the clipboard requires short-lived, single-use a
 Try “Open YouTube,” “Search YouTube for Kashmiri cooking,” “Open Chrome,” or “Open GitHub.” Other common sites include Gmail, WhatsApp Web, Wikipedia, and Reddit. Supported Windows apps include Chrome, Edge, Notepad, Calculator, Paint, File Explorer, and Task Manager. JARVIS uses standard install paths and asks before launching; it never runs arbitrary shell commands.
 
 For a reviewable draft, use the text box: “Draft email to alex@example.com subject Friday message Are we still on for Friday?” or “Draft WhatsApp to +911234567890 message See you Friday.” Confirm opening the draft. Your browser opens Gmail or WhatsApp with the text filled in. Sign in to your account, review the recipient and content, and press Send yourself. The draft text is passed to the selected service when you open it; JARVIS does not send the message.
+
+## Study mode, private file search, and voice controls
+
+- **Study:** say “Start study mode” for a 25-minute focus timer and, if you have saved notes, an option to open them. Say “Open study notes” to open the notes saved by JARVIS (after confirmation), or “Start quiz” for a Computer Fundamentals question. Say “Show answer,” “Next question,” or “Stop study mode” as needed. The quiz uses preset questions; it does not read your files or require AI.
+- **Find a file:** in **Settings → Private file search**, choose specific local folders. Say “Find my syllabus,” then “Open result one” and confirm. JARVIS searches PDF, text, and Markdown filenames only, skips links and hidden folders, and does not read document contents. Removing a folder revokes that access.
+- **Interrupt:** while listening is enabled, say “Jarvis, stop” during a reply. An English Windows recognizer listens for that phrase only during speech. Speaker echo can cause misses or false stops; Ctrl+Shift+Space is the keyboard fallback. Turn the spoken interruption off in **Settings → Startup and voice controls** if needed.
+- **Talk once:** press **Ctrl+Shift+Space** or choose **Talk once** in the tray. When muted it opens the mic for one request (or up to 12 seconds), then returns to muted. It does not change your saved mic setting.
+- **Optional startup:** in the Windows package, turn on **Launch at Windows sign-in** in Settings if you want it. It’s off by default. Keep the portable executable in the same location once enabled, or use the installer for a stable path.
 
 ## Local reminders
 

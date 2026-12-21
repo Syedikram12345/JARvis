@@ -3,7 +3,7 @@
 const DEFAULT_SETTINGS = Object.freeze({
   color: '#9c92ff', voice: '', speechEngine: 'auto', neuralVoice: 'af_heart', rate: 0, volume: 80, alwaysOnTop: true,
   model: '', allowApps: true, allowWeb: true, allowClipboard: true,
-  allowNotes: true, preferredName: 'Boss', onboardingComplete: false, micEnabled: true,
+  allowNotes: true, preferredName: 'Boss', onboardingComplete: false, micEnabled: true, launchAtLogin: false, bargeIn: true, searchFolders: Object.freeze([]),
 });
 const path = require('node:path');
 const { fileURLToPath } = require('node:url');
@@ -64,6 +64,12 @@ function validateSettings(partial, current = DEFAULT_SETTINGS) {
       if (typeof value !== 'string' || value.trim().length < 1 || value.trim().length > 40 || /[\x00-\x1f\x7f]/.test(value)) throw new Error('Name must be 1–40 characters without control characters.');
       next[key] = value.trim();
       continue;
+    } else if (key === 'searchFolders') {
+      if (!Array.isArray(value) || value.length > 8 || value.some(folder => typeof folder !== 'string' || !folder.trim() || folder.length > 520 || /[\r\n\0]/.test(folder))) {
+        throw new Error('Search folders must be selected in Settings.');
+      }
+      next[key] = [...new Set(value)];
+      continue;
     } else if (key === 'onboardingComplete') {
       if (typeof value !== 'boolean') throw new Error('onboardingComplete must be true or false.');
     } else if (typeof value !== 'boolean') {
@@ -86,7 +92,7 @@ function parseInstallerPreferredName(output) {
 
 function speechArgs(operation, extra = []) {
   if (!['listen', 'voices', 'speak'].includes(operation)) throw new Error('Unsupported speech operation.');
-  if (!Array.isArray(extra) || extra.length > 1 || extra.some((arg) => typeof arg !== 'string' || !['--check'].includes(arg))) {
+  if (!Array.isArray(extra) || extra.length > 1 || extra.some((arg) => typeof arg !== 'string' || !['--check', '--interrupt'].includes(arg))) {
     throw new Error('Invalid speech arguments.');
   }
   if (extra.length && operation !== 'listen') throw new Error('Invalid speech arguments.');

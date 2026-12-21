@@ -62,7 +62,7 @@ function stripJarvisAddress(text) {
   return text.replace(/^(?:(?:hey|hi|hello)(?:\s*,\s*|\s+))?jarvis\b(?:\s*[,!:—-]\s*|\s+)(?:please\s+)?/i, '').trim();
 }
 
-function createCommandEngine({ platform = process.platform, now = () => new Date(), saveNote = async () => {}, chat = async () => null, reminders = null } = {}) {
+function createCommandEngine({ platform = process.platform, now = () => new Date(), saveNote = async () => {}, chat = async () => null, reminders = null, extraCommands = async () => null } = {}) {
   return {
     async execute(input, source = 'typed') {
       if (typeof input !== 'string' || !input.trim() || input.length > MAX_COMMAND_LENGTH) {
@@ -93,6 +93,8 @@ function createCommandEngine({ platform = process.platform, now = () => new Date
         return { message: `This app is running on ${name}.` };
       }
 
+      const local = await extraCommands(text);
+      if (local) return local;
       const draft = parseMessageDraft(text);
       if (draft) return draft;
       const reminder = parseReminderCommand(text, now());

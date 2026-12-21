@@ -12,7 +12,10 @@ export function useVoice({
     recognition: null,
     timer: null,
     generation: 0,
-    speechGeneration: 0
+    speechGeneration: 0,
+    oneShot: false,
+    consumed: false,
+    oneShotTimer: null
   });
   const callbacks = useRef({
     onText,
@@ -37,15 +40,22 @@ export function useVoice({
     }
     if (desktop) await window.jarvis.stopListening();
   }
-  async function stop() {
-    current.current.enabled = false;
-    setEnabled(false);
+  async function interrupt() {
     current.current.speechGeneration++;
     current.current.finishSpeech?.();
-    await pause();
     window.speechSynthesis?.cancel();
-    if (desktop) await window.jarvis.stopSpeaking();
+    if (desktop) {
+      await Promise.all([window.jarvis.stopSpeaking(), window.jarvis.stopInterruptListener?.()].filter(Boolean));
+    }
     setPhase('idle');
+  }
+  async function stop() {
+    current.current.enabled = false;
+    current.current.oneShot = false;
+    current.current.consumed = false;
+    clearTimeout(current.current.oneShotTimer);
+    setEnabled(false);
+    await Promise.all([pause(), interrupt()]);
   }
   function fail(message) {
     stop().catch(() => {});
@@ -57,7 +67,7 @@ export function useVoice({
     setPhase('starting');
     if (desktop) {
       try {
-        await window.jarvis.startListening();
+        await window.jarvis.startListening(current.current.oneShot ? 'once' : undefined);
         if (!current.current.enabled || generation !== current.current.generation) await window.jarvis.stopListening();
       } catch (error) {
         if (generation === current.current.generation) fail(error.message || 'Windows speech could not start. Check your default microphone and installed Windows speech language.');
@@ -101,15 +111,19 @@ export function useVoice({
       fail('The microphone could not start. Check permission and try again.');
     }
   }
-  async function start() {
+  async function start({ once = false } = {}) {
     if (current.current.enabled) return;
     current.current.enabled = true;
+    current.current.oneShot = once;
+    current.current.consumed = false;
     current.current.generation++;
     setEnabled(true);
+    if (once) current.current.oneShotTimer = setTimeout(() => { stop().catch(() => {}); }, 12_000);
     await listen();
   }
   function resume() {
-    if (current.current.enabled) current.current.timer = setTimeout(listen, 300);else setPhase('idle');
+    if (current.current.oneShot) { stop().catch(() => {}); return; }
+    if (current.current.enabled) current.current.timer = setTimeout(listen, 300); else setPhase('idle');
   }
   async function playAudio(encoded, volume) {
     const bytes = Uint8Array.from(atob(encoded), c => c.charCodeAt(0));
@@ -145,6 +159,11 @@ export function useVoice({
           rate,
           volume
         } = callbacks.current.settings;
+        if (current.current.enabled && !current.current.oneShot && callbacks.current.settings.bargeIn !== false
+          && typeof window.jarvis.startInterruptListener === 'function') {
+          await window.jarvis.startInterruptListener().catch(() => {});
+        }
+        if (generation !== current.current.speechGeneration) return;
         const result = await window.jarvis.speak({
           text: text.slice(0, 2000),
           voice,
@@ -178,7 +197,10 @@ export function useVoice({
     } catch (error) {
       if (generation === current.current.speechGeneration) callbacks.current.onError(error.message || 'Speech output failed. Check Conversation & voice in Settings.');
     } finally {
-      if (generation === current.current.speechGeneration) setPhase('idle');
+      if (generation === current.current.speechGeneration) {
+        if (desktop) void window.jarvis.stopInterruptListener?.()?.catch(() => {});
+        setPhase('idle');
+      }
     }
   }
   useEffect(() => {
@@ -186,16 +208,28 @@ export function useVoice({
     return window.jarvis.onSpeech(event => {
       if (!current.current.enabled) return;
       if (event.type === 'ready') setPhase('listening');
-      if (event.type === 'text' && event.text) callbacks.current.onText(event.text);
+      if (event.type === 'interrupt') void interrupt().catch(() => {});
+      if (event.type === 'text' && event.text) {
+        if (current.current.oneShot) {
+          if (current.current.consumed) return;
+          current.current.consumed = true;
+          clearTimeout(current.current.oneShotTimer);
+        }
+        callbacks.current.onText(event.text);
+      }
       if (event.type === 'error') fail(event.message || 'Windows speech recognition stopped. Check Settings for microphone help.');
     });
   }, [desktop]);
   useEffect(() => () => {
     current.current.enabled = false;
+    clearTimeout(current.current.oneShotTimer);
     current.current.speechGeneration++;
     current.current.finishSpeech?.();
     pause().catch(() => {});
-    if (desktop) window.jarvis.stopSpeaking().catch(() => {});
+    if (desktop) {
+      window.jarvis.stopSpeaking().catch(() => {});
+      void window.jarvis.stopInterruptListener?.()?.catch(() => {});
+    }
     window.speechSynthesis?.cancel();
   }, []);
   return {
@@ -204,6 +238,7 @@ export function useVoice({
     start,
     stop,
     pause,
+    interrupt,
     resume,
     speak
   };

@@ -66,12 +66,45 @@ internal static class SpeechWorker
         };
     }
 
-    private static void Listen()
+    private const float InterruptConfidence = 0.80f;
+    private const string InterruptGrammarName = "JarvisStopOnly";
+    private static readonly string[] InterruptPhrases = { "Jarvis stop", "hey Jarvis stop", "Jarvis stop talking" };
+
+    private static RecognizerInfo SelectInterruptRecognizer(List<RecognizerInfo> installed)
     {
-        RecognizerInfo selected = SelectRecognizer(InstalledRecognizers());
+        List<RecognizerInfo> english = installed.FindAll(delegate(RecognizerInfo info)
+        {
+            return info.Culture.TwoLetterISOLanguageName == "en";
+        });
+        return SelectRecognizer(english);
+    }
+
+    private static Grammar MakeInterruptGrammar(CultureInfo culture)
+    {
+        GrammarBuilder builder = new GrammarBuilder();
+        builder.Culture = culture;
+        builder.Append(new Choices(InterruptPhrases));
+        Grammar grammar = new Grammar(builder);
+        grammar.Name = InterruptGrammarName;
+        return grammar;
+    }
+
+    private static bool IsInterrupt(RecognitionResult result)
+    {
+        return result != null && result.Confidence >= InterruptConfidence
+            && result.Grammar != null && result.Grammar.Name == InterruptGrammarName
+            && Array.Exists(InterruptPhrases, delegate(string phrase)
+               { return String.Equals(phrase, result.Text, StringComparison.OrdinalIgnoreCase); });
+    }
+
+    private static void Listen(bool interruptOnly)
+    {
+        List<RecognizerInfo> installed = InstalledRecognizers();
+        RecognizerInfo selected = interruptOnly ? SelectInterruptRecognizer(installed) : SelectRecognizer(installed);
         if (selected == null)
         {
-            Write(new Dictionary<string, object> { { "type", "error" }, { "message", CheckRecognizer()["message"] } });
+            object message = interruptOnly ? "Voice interruption needs an installed English offline speech recognizer." : CheckRecognizer()["message"];
+            Write(new Dictionary<string, object> { { "type", "error" }, { "message", message } });
             return;
         }
 
@@ -81,7 +114,8 @@ internal static class SpeechWorker
         {
             recognizer = new SpeechRecognitionEngine(selected);
             recognizer.SetInputToDefaultAudioDevice();
-            recognizer.LoadGrammar(new DictationGrammar());
+            if (interruptOnly) recognizer.LoadGrammar(MakeInterruptGrammar(selected.Culture));
+            else recognizer.LoadGrammar(new DictationGrammar());
         }
         catch (Exception)
         {
@@ -96,6 +130,13 @@ internal static class SpeechWorker
             while (true)
             {
                 RecognitionResult result = recognizer.Recognize(TimeSpan.FromSeconds(1));
+                if (interruptOnly)
+                {
+                    if (!IsInterrupt(result)) continue;
+                    Write(new Dictionary<string, object> { { "type", "text" }, { "text", "Jarvis stop" } });
+                    Write(new Dictionary<string, object> { { "type", "stopped" } });
+                    return;
+                }
                 if (result != null && !String.IsNullOrWhiteSpace(result.Text))
                 {
                     string text = result.Text.Length > 5000 ? result.Text.Substring(0, 5000) : result.Text;
@@ -201,7 +242,12 @@ internal static class SpeechWorker
         }
         if (args.Length == 1 && args[0] == "--listen")
         {
-            Listen();
+            Listen(false);
+            return 0;
+        }
+        if (args.Length == 2 && args[0] == "--listen" && args[1] == "--interrupt")
+        {
+            Listen(true);
             return 0;
         }
         if (args.Length == 1 && args[0] == "--voices")
