@@ -224,6 +224,8 @@ function saveSettings(partial) {
     const next = validateSettings(partial, settings);
     if (next.model !== settings.model || next.preferredName !== settings.preferredName) conversation.clear();
     settings = next;
+    if (!next.micEnabled) stopListening();
+    refreshTrayMenu();
     invalidateReply();
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setAlwaysOnTop(settings.alwaysOnTop);
     const snapshot = { ...settings };
@@ -245,7 +247,7 @@ function initializeEngine() {
     write: contents => atomicWrite(reminderPath, contents),
     notify: showReminder,
   });
-  engine = createCommandEngine({ reminders: reminderStore, saveNote, chat: text => conversation.chat(text, { ...settings }) });
+  engine = createCommandEngine({ reminders: reminderStore, saveNote, chat: (text, source) => conversation.chat(text, { ...settings }, source) });
 }
 
 function showReminder(item) {
@@ -299,10 +301,10 @@ function invalidateReply() {
   confirmations?.invalidate();
 }
 
-async function execute(text) {
+async function execute(text, source) {
   invalidateReply();
   const generation = replyGeneration;
-  const result = await engine.execute(text);
+  const result = await engine.execute(text, source === 'voice' ? 'voice' : 'typed');
   if (generation !== replyGeneration) return { message: 'Reply canceled.' };
   if (!result.action) return result;
   const { type } = result.action;
@@ -335,9 +337,23 @@ async function runAction(action) {
   }
   if (action.type === 'openApp') {
     if (!settings.allowApps) throw new Error('App policy changed.');
-    const command = buildAppCommand(process.platform, action.app);
-    spawn(command.file, command.args, { detached: true, stdio: 'ignore', windowsHide: true }).unref();
-    return 'Opened the approved app.';
+    const candidates = action.app === 'chrome' || action.app === 'edge'
+      ? [process.env.ProgramFiles, process.env['ProgramFiles(x86)'], process.env.LOCALAPPDATA].filter(Boolean)
+      : [undefined];
+    for (const root of candidates) {
+      const command = buildAppCommand(process.platform, action.app, undefined, root);
+      try {
+        await new Promise((resolve, reject) => {
+          const child = spawn(command.file, command.args, { detached: true, stdio: 'ignore', windowsHide: true });
+          child.once('error', reject);
+          child.once('spawn', () => { child.unref(); resolve(); });
+        });
+        return 'Opened the approved app.';
+      } catch (error) {
+        if (!['ENOENT', 'EACCES'].includes(error.code)) throw error;
+      }
+    }
+    throw new Error('I could not find that app in the usual install locations.');
   }
   throw new Error('Unsupported action.');
 }
@@ -360,6 +376,7 @@ function stopVoiceAndDrag() {
 }
 
 function startListening() {
+  if (!settings.micEnabled || !settings.onboardingComplete) return Promise.reject(new Error('The microphone is muted. Unmute it first.'));
   if (process.platform !== 'win32') return Promise.reject(new Error('Offline microphone listening is supported on Windows only.'));
   if (listener && listener.exitCode === null) return Promise.resolve({ ok: true });
   return new Promise((resolve, reject) => {
@@ -438,7 +455,7 @@ async function speak(request) {
     stopSpeaking();
     if (!checked.volume) return { ok: true };
     if (settings.speechEngine !== 'windows') {
-      try { return await neuralSpeech.synthesize({ text: request.text, voice: settings.neuralVoice, rate: checked.rate }); }
+      try { return await neuralSpeech.synthesize({ text: request.text, voice: settings.neuralVoice, rate: checked.rate, fast: settings.speechEngine === 'auto' }); }
       catch (error) {
         if (error.name === 'AbortError') return { ok: true, canceled: true };
         if (settings.speechEngine === 'neural') return { ok: false, message: error.message };
@@ -538,7 +555,8 @@ function endDrag() {
 }
 
 function hideWindow() {
-  stopVoiceAndDrag();
+  if (settings.micEnabled) endDrag();
+  else stopVoiceAndDrag();
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.hide();
   return { ok: true };
 }
@@ -546,7 +564,7 @@ function hideWindow() {
 function showContextMenu() {
   if (!mainWindow || mainWindow.isDestroyed()) return { ok: false };
   Menu.buildFromTemplate([
-    { label: 'Listen', click: () => showWindow('listen') },
+    { label: settings.micEnabled ? 'Mute microphone' : 'Unmute microphone', click: () => showWindow('listen') },
     { label: 'Open chat', click: () => showWindow('command') },
     { type: 'separator' },
     { label: 'Settings', click: () => showWindow('settings') },
@@ -631,16 +649,21 @@ function createWindow() {
 
 function createTray() {
   tray = new Tray(nativeImage.createFromBuffer(encodePng()));
-  tray.setToolTip('JARVIS');
+  refreshTrayMenu();
+  tray.on('click', () => showWindow('none'));
+}
+
+function refreshTrayMenu() {
+  if (!tray || tray.isDestroyed()) return;
+  tray.setToolTip(settings.micEnabled ? 'JARVIS · microphone enabled' : 'JARVIS · microphone muted');
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: 'Show', click: () => showWindow('none') },
-    { label: 'Listen', click: () => showWindow('listen') },
+    { label: settings.micEnabled ? 'Mute microphone' : 'Unmute microphone', click: () => showWindow('listen') },
     { label: 'Settings', click: () => showWindow('settings') },
     { label: 'Admin', click: () => showWindow('admin') },
     { type: 'separator' },
     { label: 'Quit', click: () => app.quit() },
   ]));
-  tray.on('click', () => showWindow('none'));
 }
 
 function registerIpc() {

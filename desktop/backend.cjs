@@ -3,7 +3,7 @@
 const DEFAULT_SETTINGS = Object.freeze({
   color: '#9c92ff', voice: '', speechEngine: 'auto', neuralVoice: 'af_heart', rate: 0, volume: 80, alwaysOnTop: true,
   model: '', allowApps: true, allowWeb: true, allowClipboard: true,
-  allowNotes: true, preferredName: 'Boss', onboardingComplete: false,
+  allowNotes: true, preferredName: 'Boss', onboardingComplete: false, micEnabled: true,
 });
 const path = require('node:path');
 const { fileURLToPath } = require('node:url');

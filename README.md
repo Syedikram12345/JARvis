@@ -19,9 +19,9 @@ npm run build
 npx electron .
 ```
 
-Only a small animated jelly stays on your desktop—no permanent toolbar or dashboard. Click it to listen, drag the jelly itself to move it (it stretches and settles as you drag), and right-click it for settings, typed commands, owner controls, hide, or quit. The tray menu provides the same controls.
+Only a small animated jelly stays on your desktop—no permanent toolbar or dashboard. Click it to mute or unmute the mic, drag the jelly itself to move it (it stretches and settles as you drag), and right-click it for settings, typed commands, owner controls, hide, or quit. The tray menu provides the same controls.
 
-The installer asks what JARVIS should call you. On its first launch it says “Welcome, [name].” The portable version asks on first launch instead; “Boss” is the default. Change the name later in Settings. Your microphone stays off until requested.
+The installer asks what JARVIS should call you. On its first launch it says “Welcome, [name].” The portable version asks on first launch instead; “Boss” is the default. Change the name later in Settings. After setup, the local microphone starts with JARVIS by default. Right-click the jelly or use the tray menu to mute it; that choice survives restarts. You can also opt out at first launch of the portable version.
 
 Keyboard shortcuts: **Ctrl+Shift+J** shows/hides JARVIS, **Ctrl+Shift+L** starts/stops listening, **Ctrl+Shift+S** opens settings, and **Ctrl+Shift+T** opens typed commands. **Escape** returns to just the jelly. Shortcuts work globally on Windows unless another application has claimed them; the tray and right-click menus remain available.
 
@@ -33,13 +33,13 @@ Windows speech recognition and speech synthesis use `System.Speech` through a sm
 2. In **Privacy & security → Microphone**, allow desktop applications to access the microphone.
 3. Install a speech-capable language under **Time & language → Language & region**. An installed display language alone may not include a SAPI recognizer. Restart JARVIS after changing speech components.
 4. Open JARVIS settings and choose **Test microphone**. This measures live input locally and stops automatically; it never sends audio anywhere.
-5. Choose an installed voice and **Test voice**. Click the jelly to listen.
+5. Choose an installed voice and **Test voice**. Unmute the microphone from the jelly menu if it is muted.
 
 If no recognizer is installed, the program shows a setup error instead of pretending it is listening. Recognition pauses during replies to avoid hearing itself. Say **stop listening** or click the microphone button to stop. Voice is not speaker authentication; turn it off around untrusted audio.
 
 The browser preview is different: it cannot access Windows speech APIs or operate your PC. It uses the browser’s speech-recognition service where supported; that service may require internet or be disabled. Embedded previews may also block microphone permission. Open the preview in its own browser tab or use the Windows companion. The microphone meter can distinguish blocked/no audio input from a failing browser speech service.
 
-The Windows app plays a short system sound when its window first opens (subject to Windows sound/volume settings). This does not turn on the microphone. “Hey Jarvis” is a greeting once listening is enabled, not an always-on background wake word.
+The Windows app plays a short system sound when its window first opens (subject to Windows sound/volume settings). Say “Hey Jarvis” or “Hi Jarvis” while its microphone is enabled for a quick local greeting. This is an active mic session, not a separate wake-word service. Muting or quitting stops it; the app pauses recognition while speaking and in settings.
 
 ## Settings
 
@@ -70,6 +70,12 @@ Stop listening
 
 Opening an app/site or changing the clipboard requires short-lived, single-use approval. Disabling a capability cancels pending approvals and prevents the underlying native action, not just its UI. Notes also require confirmation and are appended locally; existing files are not overwritten.
 
+## Launcher and message drafts
+
+Try “Open YouTube,” “Search YouTube for Kashmiri cooking,” “Open Chrome,” or “Open GitHub.” Other common sites include Gmail, WhatsApp Web, Wikipedia, and Reddit. Supported Windows apps include Chrome, Edge, Notepad, Calculator, Paint, File Explorer, and Task Manager. JARVIS uses standard install paths and asks before launching; it never runs arbitrary shell commands.
+
+For a reviewable draft, use the text box: “Draft email to alex@example.com subject Friday message Are we still on for Friday?” or “Draft WhatsApp to +911234567890 message See you Friday.” Confirm opening the draft. Your browser opens Gmail or WhatsApp with the text filled in. Sign in to your account, review the recipient and content, and press Send yourself. The draft text is passed to the selected service when you open it; JARVIS does not send the message.
+
 ## Local reminders
 
 Use the Windows app’s voice or text box:
@@ -86,7 +92,7 @@ Use AM/PM or a full 24-hour time like 19:00. If you omit the day, JARVIS chooses
 Basic commands and greetings such as “Hi, Jarvis” work without a model. General AI answers still need Ollama running with an installed model; the app reports connection, missing-model, and timeout problems separately. For contextual conversation:
 
 1. Install [Ollama for Windows](https://ollama.com/download/windows) and start it.
-2. Install a model your PC can run, for example `ollama pull qwen3:4b`. This initial download requires internet and disk space; performance depends on your RAM and CPU/GPU.
+2. Install a model your PC can run, for example `ollama pull qwen2.5:3b`. This initial download requires internet and disk space; performance depends on your RAM and CPU/GPU.
 3. In JARVIS **User settings → Conversation model**, select **Check connection**, then select the installed model. Automatic selection uses the first installed model.
 4. Click the jelly once to start listening. Voice replies stay on the jelly; chat does not pop open. Say “Jarvis, open chat” or choose **Open chat** from the right-click menu when you want text. You can approve a proposed action by saying “confirm” or reject it with “cancel.” Ask a question, then a follow-up such as “make that shorter.” **New conversation** clears the session memory; changing the model or name also resets it. Escape cancels a pending reply.
 
@@ -98,7 +104,7 @@ The model can propose opening an approved app or public HTTPS site, copying text
 
 Built-in Windows speech remains available without extra services. For a more natural neural voice, separately install and run [Kokoro-FastAPI](https://github.com/remsky/Kokoro-FastAPI#readme) locally. Follow that project's current Windows CPU setup instructions (Python, Git, and `uv`; model download; `start-cpu.ps1`), then leave it running on `http://127.0.0.1:8880`.
 
-In JARVIS **User settings**, choose **Check connection**, select a **Neural voice**, and use **Test voice**. The default **Auto · neural when available, otherwise Windows** mode falls back to built-in Windows speech when the local service is unavailable; **Natural · local Kokoro** reports an error rather than silently falling back. **Built-in Windows voice** bypasses Kokoro. Volume, pace, and stop controls apply to neural playback too. Kokoro receives reply text only; generated WAV audio stays in memory. The initial service/model setup needs internet, but synthesis afterwards is local and requires no paid API key. Neither Ollama nor Kokoro is bundled in the Windows installer.
+In JARVIS **User settings**, choose **Check connection**, select a **Neural voice**, and use **Test voice**. The default **Auto · neural when available, otherwise Windows** mode falls back to built-in Windows speech when the local service is unavailable or takes more than about three seconds; **Natural · local Kokoro** reports an error rather than silently falling back. **Built-in Windows voice** bypasses Kokoro. Volume, pace, and stop controls apply to neural playback too. Kokoro receives reply text only; generated WAV audio stays in memory. The initial service/model setup needs internet, but synthesis afterwards is local and requires no paid API key. Neither Ollama nor Kokoro is bundled in the Windows installer.
 
 ## Build and verify
 
@@ -115,7 +121,7 @@ npm run dist:win
 
 ## Privacy & boundaries
 
-- Microphone starts only when requested. The diagnostic stops after six seconds or when its panel closes.
+- Windows microphone audio is processed locally, not recorded or uploaded. Mute from the jelly or tray menu; the choice is saved. The diagnostic stops after six seconds or when its panel closes.
 - Windows audio stays local. The optional Ollama and Kokoro connections are loopback-only. Web searches open the system browser only after confirmation.
 - Preferences and plaintext notes are in Electron’s per-user application-data directory. No cloud account is required.
 - Renderer sandboxing, context isolation, validated IPC, fixed executable paths, HTTPS validation, and single-use approvals remain enforced.

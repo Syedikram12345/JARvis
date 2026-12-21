@@ -136,3 +136,10 @@ test('rejects HTTP failures without leaking response body text', async () => {
     return true;
   });
 });
+
+test('automatic voice uses a shorter deadline without weakening explicit neural mode', async () => {
+  const fetchImpl = async () => new Promise(resolve => setTimeout(() => resolve(wavResponse()), 35));
+  const speech = createNeuralSpeech({ fetchImpl, fastTimeoutMs: 5, timeoutMs: 500 });
+  await assert.rejects(speech.synthesize({ text: 'Fast automatic voice', fast: true }), /timed out/);
+  assert.equal((await speech.synthesize({ text: 'Explicit neural voice' })).ok, true);
+});

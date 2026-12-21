@@ -53,6 +53,15 @@ async function main() {
       await page.locator('#welcome-name').fill('Smoke test');
       await page.getByRole('button', { name: /make yourself at home/i }).click();
     }
+    const micOff = await page.evaluate(() => window.jarvis.saveSettings({ micEnabled: false }));
+    assert.equal(micOff.settings.micEnabled, false);
+    const mutedError = await page.evaluate(async () => {
+      try { await window.jarvis.startListening(); return ''; }
+      catch (error) { return error.message; }
+    });
+    assert.match(mutedError, /microphone is muted/i);
+    const userDataDir = await app.evaluate(({ app }) => app.getPath('userData'));
+    assert.equal(JSON.parse(await fs.readFile(path.join(userDataDir, 'settings.json'), 'utf8')).micEnabled, false);
     await page.locator('.jelly-button').waitFor({ state: 'visible' });
     assert.equal((await page.evaluate(() => window.jarvis.getStatus())).settings.onboardingComplete, true);
     await page.evaluate(() => window.jarvis.setPanel('none'));

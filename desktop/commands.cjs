@@ -1,5 +1,6 @@
 'use strict';
 
+const { parseMessageDraft } = require('./message-drafts.cjs');
 const { parseReminderCommand, formatReminderTime } = require('./reminders.cjs');
 
 const net = require('node:net');
@@ -63,7 +64,7 @@ function stripJarvisAddress(text) {
 
 function createCommandEngine({ platform = process.platform, now = () => new Date(), saveNote = async () => {}, chat = async () => null, reminders = null } = {}) {
   return {
-    async execute(input) {
+    async execute(input, source = 'typed') {
       if (typeof input !== 'string' || !input.trim() || input.length > MAX_COMMAND_LENGTH) {
         return { message: 'Please say a command up to 5,000 characters long.' };
       }
@@ -74,6 +75,9 @@ function createCommandEngine({ platform = process.platform, now = () => new Date
       }
       const text = stripJarvisAddress(original);
       const normalized = text.toLowerCase().replace(/[.!?]+$/, '').trim();
+      if (/^(are you there|can you hear me|you there|are you listening)$/.test(normalized)) return { message: "I’m here. Go ahead." };
+      if (/^(?:thanks|thank you)(?: a lot)?(?:,? jarvis)?$/.test(normalized)) return { message: "You’re welcome." };
+      if (/^(how are you|how's it going|what's up)$/.test(normalized) && source === 'voice') return { message: "I’m good, thanks. What’s on your mind?" };
 
       if (/^(help|what can you do|commands)$/.test(normalized)) {
         return { message: 'I can tell the time and date, show basic system info, set reminders, save notes, open approved apps or public HTTPS websites with confirmation, search the web with confirmation, copy text with confirmation, and answer questions when a local model is selected.' };
@@ -89,6 +93,8 @@ function createCommandEngine({ platform = process.platform, now = () => new Date
         return { message: `This app is running on ${name}.` };
       }
 
+      const draft = parseMessageDraft(text);
+      if (draft) return draft;
       const reminder = parseReminderCommand(text, now());
       if (reminder) {
         if (reminder.error) return { message: reminder.error };
@@ -131,6 +137,12 @@ function createCommandEngine({ platform = process.platform, now = () => new Date
         return { message: 'I can copy that text after you confirm.', action: { type: 'copy', text: content, label: 'Copy text to clipboard' } };
       }
 
+      const youtube = text.match(/^search youtube(?: for)?\s+(.+)$/i);
+      if (youtube) {
+        const q = youtube[1].trim().replace(/[.!?]+$/, '').trim();
+        if (!q || q.length > 300) return { message: 'A YouTube search must contain 1–300 characters.' };
+        return { message: 'I can open those results after you confirm.', action: { type: 'openUrl', url: 'https://www.youtube.com/results?' + new URLSearchParams({ search_query: q }), label: 'Search YouTube for “' + q.slice(0, 80) + '”' } };
+      }
       const search = text.match(/^(?:search(?: the web)? for|web search)\s+([\s\S]+)$/i);
       if (search) {
         const query = search[1].trim().replace(/[.!?]+$/, '').trim();
@@ -149,19 +161,23 @@ function createCommandEngine({ platform = process.platform, now = () => new Date
           calculator: 'calculator', calc: 'calculator',
           'text editor': 'textEditor', editor: 'textEditor', notepad: 'textEditor',
           browser: 'browser',
+          ...(platform === 'win32' ? { chrome: 'chrome', 'google chrome': 'chrome', edge: 'edge', 'microsoft edge': 'edge', paint: 'paint', 'file explorer': 'explorer', explorer: 'explorer', 'task manager': 'taskManager' } : {}),
         };
-        if (apps[app]) {
+        if (Object.hasOwn(apps, app)) {
           return { message: `I can open ${target} after you confirm.`, action: { type: 'openApp', app: apps[app], label: `Open ${target}` } };
         }
-        if (isAllowedHttpsUrl(target)) {
-          return { message: 'I can open that website after you confirm.', action: { type: 'openUrl', url: target, label: `Open ${new URL(target).hostname}` } };
+        const sites = { youtube: 'www.youtube.com', gmail: 'mail.google.com', whatsapp: 'web.whatsapp.com', 'whatsapp web': 'web.whatsapp.com', github: 'github.com', google: 'www.google.com', wikipedia: 'www.wikipedia.org', reddit: 'www.reddit.com', instagram: 'www.instagram.com', maps: 'maps.google.com' };
+        const url = Object.hasOwn(sites, app) ? 'https://' + sites[app]
+          : /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\.[a-z]{2,}(?:\/[^\s]*)?$/i.test(target) ? 'https://' + target : target;
+        if (isAllowedHttpsUrl(url)) {
+          return { message: 'I can open that website after you confirm.', action: { type: 'openUrl', url, label: `Open ${new URL(url).hostname}` } };
         }
         if (/^[a-z][a-z0-9+.-]*:/i.test(target)) return { message: 'I can only open approved apps or public HTTPS websites.' };
         // Natural app/site requests are interpreted by the local model below.
       }
 
       try {
-        const answer = await chat(text);
+        const answer = await chat(text, source);
         if (typeof answer === 'string' && answer.trim()) return { message: answer.slice(0, 8000) };
         if (answer && typeof answer.message === 'string') return answer;
       } catch (error) {
@@ -173,11 +189,17 @@ function createCommandEngine({ platform = process.platform, now = () => new Date
   };
 }
 
-function buildAppCommand(platform, appName, windowsRoot = process.env.SystemRoot || 'C:\\Windows') {
-  if (!['calculator', 'textEditor', 'browser'].includes(appName)) throw new Error('Unsupported app');
+function buildAppCommand(platform, appName, windowsRoot = process.env.SystemRoot || 'C:\\Windows', installRoot) {
+  const windowsApps = ['chrome', 'edge', 'paint', 'explorer', 'taskManager'];
+  if (!['calculator', 'textEditor', 'browser'].includes(appName) && !(platform === 'win32' && windowsApps.includes(appName))) throw new Error('Unsupported app');
+  if (platform === 'win32' && ['chrome', 'edge'].includes(appName)) {
+    if (!installRoot || !path.win32.isAbsolute(installRoot)) throw new Error('The browser install path is unavailable.');
+    const folder = appName === 'chrome' ? ['Google', 'Chrome', 'Application', 'chrome.exe'] : ['Microsoft', 'Edge', 'Application', 'msedge.exe'];
+    return { file: path.win32.join(installRoot, ...folder), args: [] };
+  }
   if (platform === 'win32') {
     if (!path.win32.isAbsolute(windowsRoot)) throw new Error('Windows system root is unavailable');
-    const names = { calculator: 'calc.exe', textEditor: 'notepad.exe', browser: 'explorer.exe' };
+    const names = { calculator: 'calc.exe', textEditor: 'notepad.exe', browser: 'explorer.exe', paint: 'mspaint.exe', explorer: 'explorer.exe', taskManager: 'Taskmgr.exe' };
     return { file: path.win32.join(windowsRoot, 'System32', names[appName]), args: appName === 'browser' ? ['https://example.com'] : [] };
   }
   if (platform === 'darwin') {

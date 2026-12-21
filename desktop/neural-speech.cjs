@@ -11,11 +11,13 @@ function createNeuralSpeech({
   fetchImpl = globalThis.fetch,
   timeoutMs = DEFAULT_TIMEOUT_MS,
   statusTimeoutMs = STATUS_TIMEOUT_MS,
+  fastTimeoutMs = 3_000,
   maxResponseBytes = MAX_AUDIO_BYTES,
 } = {}) {
   if (typeof fetchImpl !== 'function') throw new TypeError('fetch implementation is required');
   validatePositiveLimit(timeoutMs, 'timeoutMs');
   validatePositiveLimit(statusTimeoutMs, 'statusTimeoutMs');
+  validatePositiveLimit(fastTimeoutMs, 'fastTimeoutMs');
   validatePositiveLimit(maxResponseBytes, 'maxResponseBytes');
 
   const audioLimit = Math.min(maxResponseBytes, MAX_AUDIO_BYTES);
@@ -79,7 +81,7 @@ function createNeuralSpeech({
     }
   }
 
-  async function synthesize({ text, voice = 'af_heart', rate = 0 } = {}) {
+  async function synthesize({ text, voice = 'af_heart', rate = 0, fast = false } = {}) {
     if (typeof text !== 'string' || text.length === 0 || text.length > MAX_TEXT_LENGTH) {
       throw new TypeError(`text must be a non-empty string of at most ${MAX_TEXT_LENGTH} characters`);
     }
@@ -97,7 +99,7 @@ function createNeuralSpeech({
         speed: 1 + rate / 20,
         stream: false,
       }),
-    }, timeoutMs, async response => {
+    }, fast ? Math.min(timeoutMs, fastTimeoutMs) : timeoutMs, async response => {
       if (!response.ok) throw new Error(`Speech service returned HTTP ${response.status}`);
       const contentType = getContentType(response).split(';', 1)[0].trim().toLowerCase();
       if (contentType !== 'audio/wav' && contentType !== 'audio/x-wav') {

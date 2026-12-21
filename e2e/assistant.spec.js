@@ -319,7 +319,7 @@ test('narrow view retains settings and has no horizontal overflow', async ({
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 
-test('desktop is transparent and tray listening enables the renderer', async ({ page }) => {
+test('desktop is transparent, keeps listening in the tray, and persists explicit mute', async ({ page }) => {
   await page.setViewportSize({ width: 160, height: 180 });
   await desktopMock(page);
   await page.goto('/');
@@ -331,7 +331,11 @@ test('desktop is transparent and tray listening enables the renderer', async ({ 
   await page.evaluate(() => window.navigateListener('listen'));
   await expect(page.locator('[role=status]')).toContainText('I’m listening');
   await page.evaluate(() => window.navigateListener('hide'));
-  await expect(page.locator('[role=status]')).toContainText('Tap to talk');
+  await expect(page.locator('[role=status]')).toContainText('I’m listening');
+  await page.evaluate(() => window.navigateListener('listen'));
+  await expect(page.locator('[role=status]')).toContainText('Microphone muted');
+  await expect(page.locator('.jelly-space')).toHaveClass(/muted/);
+  expect(await page.evaluate(() => window.calls.filter(c => c[0] === 'settings').at(-1)[1])).toEqual({ micEnabled: false });
 });
 
 
@@ -471,4 +475,13 @@ test('browser right-click menu exposes chat only when requested', async ({ page 
   await page.locator('.jelly-button').click({ button: 'right' });
   await page.getByRole('menuitem', { name: /Open chat/ }).click();
   await expect(page.getByRole('textbox', { name: 'Your command' })).toBeVisible();
+});
+
+test('an enabled Windows microphone starts automatically and a voice mute is saved', async ({ page }) => {
+  await desktopMock(page, { ...defaults, micEnabled: true });
+  await page.goto('/');
+  await expect(page.getByRole('status')).toContainText('I’m listening');
+  await page.evaluate(() => window.speechListener({ type: 'text', text: 'Jarvis, mute microphone' }));
+  await expect(page.getByRole('status')).toContainText('Microphone muted');
+  expect(await page.evaluate(() => window.calls.some(c => c[0] === 'settings' && c[1].micEnabled === false))).toBe(true);
 });

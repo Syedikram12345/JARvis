@@ -241,3 +241,19 @@ test('serializes requests and keeps history within the turn bound', async () => 
 function answerPayload(value) {
   return json({ message: { content: JSON.stringify(value) } });
 }
+
+test('speaks briefly in voice mode but keeps the same context in typed mode', async () => {
+  const requests = [];
+  const assistant = createConversation({ fetchImpl: async (url, init) => {
+    requests.push(JSON.parse(init.body));
+    return answer('That sounds good.');
+  } });
+  const settings = { model: 'installed' };
+  await assistant.chat('Explain dark matter.', settings, 'voice');
+  await assistant.chat('Now add examples.', settings, 'typed');
+  assert.match(requests[0].messages[0].content, /live spoken conversation/);
+  assert.match(requests[1].messages[0].content, /user typed/);
+  assert.ok(requests[0].options.num_predict < requests[1].options.num_predict);
+  assert.equal(requests[0].options.num_ctx, 4096);
+  assert.equal(requests[1].messages[1].content, 'Explain dark matter.');
+});

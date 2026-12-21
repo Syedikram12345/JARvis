@@ -202,7 +202,7 @@ function createConversation({
     }
   }
 
-  function systemPrompt(settings) {
+  function systemPrompt(settings, source) {
     const date = now();
     const name = typeof settings.preferredName === 'string' && settings.preferredName.trim()
       ? settings.preferredName.trim().slice(0, 80)
@@ -220,6 +220,9 @@ function createConversation({
       `Current local date and time: ${date.toLocaleString()}. Use this for questions about today, date, or time.`,
       capabilities,
       'Speak naturally and directly, as in a real conversation. Be concise but not abrupt, use contractions where natural, and ask a brief clarifying question when needed. Remember the conversation context. Never claim an action is completed: return it as an action for confirmation instead. If no action is needed, action must be null.',
+      source === 'voice'
+        ? 'This is a live spoken conversation. Start with the answer, usually in one to three sentences. Use natural pauses, no Markdown or emoji, and follow the latest detail the user supplied. Match their language when you can. If they want a longer answer, give it in spoken prose. Do not repeat a greeting every turn.'
+        : 'The user typed this message. Be conversational but include enough detail to answer their question, especially when they ask for steps.',
       'Return only JSON matching the requested schema. The message is the spoken reply. For one requested action, use one action object; otherwise use null. Never invent a successful result for an action.',
     ].join('\n');
   }
@@ -235,7 +238,7 @@ function createConversation({
     }
   }
 
-  function chat(text, settings = {}) {
+  function chat(text, settings = {}, source = 'typed') {
     const userText = typeof text === 'string' ? text.trim() : '';
     if (!userText) return Promise.reject(new Error('Please say or type something to start the conversation.'));
     if (userText.length > 8000) return Promise.reject(new Error('That message is too long. Please keep it under 8,000 characters.'));
@@ -257,7 +260,7 @@ function createConversation({
         if (!model) throw new Error('No local Ollama models are installed. Install a model in Ollama, then try again.');
       }
       const messages = [
-        { role: 'system', content: systemPrompt(settings) },
+        { role: 'system', content: systemPrompt(settings, source) },
         ...history,
         { role: 'user', content: userText },
       ];
@@ -267,6 +270,8 @@ function createConversation({
         body: JSON.stringify({
           model,
           stream: false,
+          keep_alive: '5m',
+          options: { num_ctx: 4096, num_predict: source === 'voice' ? 320 : 900 },
           format: {
             type: 'object',
             properties: {

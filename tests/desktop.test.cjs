@@ -17,7 +17,7 @@ test('offline settings default to no hosted model or API key and validate every 
   assert.deepEqual(DEFAULT_SETTINGS, {
     color: '#9c92ff', voice: '', speechEngine: 'auto', neuralVoice: 'af_heart', rate: 0, volume: 80, alwaysOnTop: true,
     model: '', allowApps: true, allowWeb: true, allowClipboard: true, allowNotes: true,
-    preferredName: 'Boss', onboardingComplete: false,
+    preferredName: 'Boss', onboardingComplete: false, micEnabled: true,
   });
   assert.deepEqual(validateSettings({ color: '#12abEF', model: 'llama3.2:latest', allowApps: false }), {
     ...DEFAULT_SETTINGS, color: '#12abEF', model: 'llama3.2:latest', allowApps: false,
@@ -25,7 +25,7 @@ test('offline settings default to no hosted model or API key and validate every 
   for (const value of [
     { color: 'purple' }, { voice: 'voice\nname' }, { rate: 11 }, { volume: -1 },
     { speechEngine: 'cloud' }, { neuralVoice: '../voice' }, { model: 'model; arbitrary command' }, { allowWeb: 'yes' }, { preferredName: '' },
-    { preferredName: 'x'.repeat(41) }, { preferredName: 'bad\nname' }, { onboardingComplete: 'yes' },
+    { preferredName: 'x'.repeat(41) }, { preferredName: 'bad\nname' }, { onboardingComplete: 'yes' }, { micEnabled: 'yes' },
   ]) assert.throws(() => validateSettings(value), /invalid|between|hex|true or false|Name/);
   assert.equal(validateSettings({ preferredName: '  Ada  ' }).preferredName, 'Ada');
   assert.deepEqual(validateSettings({ unrelated: 'ignored' }), { ...DEFAULT_SETTINGS });
@@ -131,7 +131,7 @@ test('renderer-originated panel updates resize without sending navigation events
   const source = fs.readFileSync(path.join(__dirname, '../desktop/main.cjs'), 'utf8');
   assert.match(source, /trustedHandler\('jarvis:set-panel', resizePanel\)/);
   assert.match(source, /function navigate\(panel\)[\s\S]*?resizePanel\(panel\);[\s\S]*?send\('jarvis:navigate', panel\)/);
-  assert.match(source, /\{ label: 'Listen', click: \(\) => showWindow\('listen'\) \}/);
+  assert.match(source, /'Mute microphone' : 'Unmute microphone', click: \(\) => showWindow\('listen'\)/);
   assert.doesNotMatch(source, /label: 'Listen',[^\n]*startListening\(\)/);
   assert.match(source, /none: \[160, 180\]/);
   assert.match(source, /listen: \[160, 180\]/);
@@ -327,4 +327,23 @@ test('a stale confirmation cannot discard a newer pending action', async () => {
   const fresh = manager.offer({ type: 'copy', text: 'fresh' }, 'Copy fresh');
   await manager.confirm(old.id, async () => { throw new Error('must not execute'); });
   assert.deepEqual(await manager.confirm(fresh.id, async action => action.text), { message: 'fresh' });
+});
+
+test('routes browser aliases, bare domains, and known Windows apps without an AI model', async () => {
+  const engine = createCommandEngine({ platform: 'win32', chat: () => assert.fail('known launcher request went to model') });
+  assert.equal((await engine.execute('Open YouTube', 'voice')).action.url, 'https://www.youtube.com');
+  assert.equal((await engine.execute('Open github.com/openai')).action.url, 'https://github.com/openai');
+  assert.equal((await engine.execute('Open Gmail')).action.url, 'https://mail.google.com');
+  assert.equal((await engine.execute('Open WhatsApp')).action.url, 'https://web.whatsapp.com');
+  assert.equal((await engine.execute('Open Chrome')).action.app, 'chrome');
+  assert.equal((await engine.execute('Open Task Manager')).action.app, 'taskManager');
+  assert.equal(new URL((await engine.execute('Search YouTube for Kashmir & snow')).action.url).searchParams.get('search_query'), 'Kashmir & snow');
+  assert.equal((await engine.execute('Open javascript:42')).action, undefined);
+  assert.equal((await engine.execute('Hey Jarvis, can you hear me?', 'voice')).message, 'I’m here. Go ahead.');
+  const draft = await engine.execute('Draft email to alex@example.com subject Friday message See you');
+  assert.equal(draft.action.type, 'openUrl');
+  assert.equal(new URL(draft.action.url).searchParams.get('body'), 'See you');
+  assert.match(draft.message, /send it yourself/);
+  assert.equal(buildAppCommand('win32', 'chrome', undefined, 'C:\\Program Files').file, 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe');
+  assert.throws(() => buildAppCommand('win32', 'chrome', undefined, 'relative'), /install path/);
 });

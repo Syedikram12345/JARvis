@@ -15,7 +15,7 @@ contextBridge.exposeInMainWorld('jarvis', Object.freeze({
   cancelReply: () => ipcRenderer.invoke('jarvis:cancel-reply'),
   getStatus: () => ipcRenderer.invoke('jarvis:get-status'),
   saveSettings: (settings) => ipcRenderer.invoke('jarvis:save-settings', settings),
-  execute: (text) => ipcRenderer.invoke('jarvis:execute', text),
+  execute: (text, source) => ipcRenderer.invoke('jarvis:execute', text, source),
   confirm: (id) => ipcRenderer.invoke('jarvis:confirm', id),
   cancel: (id) => ipcRenderer.invoke('jarvis:cancel', id),
   startListening: () => ipcRenderer.invoke('jarvis:start-listening'),

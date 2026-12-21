@@ -14,41 +14,104 @@ html:has(.native), body:has(.native) { background: transparent; }
 .jelly-button:active { cursor: grabbing; }
 .jelly-button:focus:not(:focus-visible) { outline: none; }
 .jelly-button:focus-visible { outline-offset: -14px; outline-color: #a8a3d277; }
-.jelly-space { position: relative; width: 150px; height: 160px; pointer-events: none; isolation: isolate; }
+.jelly-space {
+  --membrane: var(--jelly-color, #9c92ff);
+  --plasma: color-mix(in srgb, var(--membrane) 66%, #9bfaf3);
+  --depth: color-mix(in srgb, var(--membrane) 31%, #10102c);
+  --pulse: 6.5s;
+  --halo: 24%;
+  position: relative; width: 150px; height: 160px; pointer-events: none; isolation: isolate;
+}
 .jelly-spring { position: absolute; left: 24px; top: 25px; width: 102px; height: 106px; transform: rotate(var(--tilt, 0deg)); transition: transform 650ms cubic-bezier(.18,1.7,.3,1); }
-.jelly-body { position: absolute; inset: 0; overflow: hidden; border-radius: 46% 54% 49% 51% / 46% 41% 59% 54%;
-  background: radial-gradient(ellipse at 27% 18%, #ffffffb5, transparent 42%), radial-gradient(ellipse at 72% 78%, color-mix(in srgb, var(--jelly-color) 80%, #6360bd), transparent 70%), linear-gradient(145deg, #f2f1ff60, color-mix(in srgb, var(--jelly-color) 48%, transparent) 46%, #45415b90);
-  box-shadow: inset 1px 2px 3px #ffffffb0, inset -3px -5px 8px #30234945, inset 7px 6px 12px #ffffff25, 0 9px 22px #00000020;
-  animation: jelly-breathe 7s ease-in-out infinite; }
-.jelly-core { position: absolute; width: 65%; height: 75%; top: 20%; left: 20%; background: radial-gradient(ellipse, var(--jelly-color), transparent 70%); filter: blur(7px); opacity: .8; animation: core-drift 9s ease-in-out infinite alternate; }
-.jelly-rim { position: absolute; inset: 3px; border-radius: inherit; border: 1px solid #ffffff30; border-right-color: #ffffff0b; box-shadow: inset 3px 0 5px #ffffff30; }
-.jelly-ribbon { position: absolute; border: 9px solid #ffffff15; border-left-color: #ffffff65; border-bottom-color: color-mix(in srgb, var(--jelly-color) 70%, transparent); border-radius: 50%; filter: blur(2px); transform: rotate(40deg); }
-.ribbon-one { width: 110%; height: 53%; top: 26%; left: -10%; }
-.ribbon-two { width: 70%; height: 110%; top: -12%; left: 22%; transform: rotate(35deg); opacity: .45; }
-.jelly-shine { position: absolute; width: 55%; height: 21%; left: 13%; top: 10%; background: linear-gradient(175deg, #fff9, transparent); border-radius: 50%; transform: rotate(-30deg); filter: blur(3px); }
-.jelly-glint { position: absolute; width: 7px; height: 3px; left: 24%; top: 18%; background: #ffffffe0; box-shadow: 0 0 6px #fff9; border-radius: 50%; transform: rotate(-32deg); }
-.jelly-shadow { position: absolute; bottom: 13px; width: 74px; height: 12px; left: 38px; background: #00000040; border-radius: 50%; filter: blur(7px); animation: shadow-breathe 7s ease-in-out infinite; }
-.jelly-aura { position: absolute; inset: 12px; border-radius: 50%; background: radial-gradient(ellipse, color-mix(in srgb, var(--jelly-color) 14%, transparent), transparent 65%); filter: blur(12px); }
+.jelly-spring::before {
+  /* Irregular, soft projections along the organoid’s outer membrane. */
+  content: ''; position: absolute; inset: -10px -11px -12px;
+  clip-path: polygon(49% 0, 54% 10%, 62% 13%, 70% 9%, 72% 17%, 80% 23%, 91% 19%, 88% 30%, 92% 39%, 100% 43%, 94% 50%, 94% 58%, 99% 66%, 89% 67%, 83% 75%, 86% 86%, 77% 84%, 69% 91%, 67% 99%, 61% 94%, 52% 96%, 46% 100%, 42% 94%, 33% 91%, 25% 96%, 26% 86%, 19% 80%, 9% 83%, 13% 72%, 8% 64%, 0 58%, 7% 52%, 8% 44%, 2% 36%, 12% 33%, 17% 27%, 15% 16%, 24% 19%, 34% 13%, 38% 4%, 44% 9%);
+  background: radial-gradient(ellipse, var(--depth) 46%, color-mix(in srgb, var(--membrane) 72%, transparent) 59%, var(--plasma) 71%, transparent 74%);
+  opacity: .76; animation: jelly-membrane var(--pulse) ease-in-out infinite;
+}
+.jelly-body {
+  position: absolute; inset: 0; overflow: hidden;
+  border-radius: 48% 52% 43% 57% / 45% 45% 55% 55%;
+  background:
+    radial-gradient(ellipse at 22% 19%, #f2fffcbd, transparent 30%),
+    radial-gradient(ellipse at 80% 71%, color-mix(in srgb, var(--plasma) 68%, transparent), transparent 54%),
+    radial-gradient(ellipse at 42% 35%, color-mix(in srgb, var(--membrane) 70%, transparent), var(--depth) 83%);
+  box-shadow: inset 1px 2px 5px #ffffffa0, inset -4px -5px 12px #0b0c37a0, inset 0 0 16px color-mix(in srgb, var(--plasma) 54%, transparent), 0 4px 14px color-mix(in srgb, var(--membrane) 43%, transparent);
+  animation: jelly-breathe var(--pulse) ease-in-out infinite;
+}
+.jelly-body::before {
+  content: ''; position: absolute; z-index: 2; inset: 0; border-radius: inherit;
+  background:
+    radial-gradient(circle at 26% 64%, #ebfffc 0 1px, #95f5ea83 2px, transparent 4px),
+    radial-gradient(circle at 35% 35%, #efffff 0 1px, #bbfff88c 2px, transparent 5px),
+    radial-gradient(circle at 52% 23%, #e6fffa99 0 1px, transparent 3px),
+    radial-gradient(circle at 67% 28%, #e6fffaab 0 1px, transparent 3px),
+    radial-gradient(circle at 73% 40%, #e6fffae0 0 1px, #bbfff88c 2px, transparent 5px),
+    radial-gradient(circle at 63% 73%, #ecfff8d9 0 1px, transparent 4px),
+    radial-gradient(circle at 45% 79%, #bafffaca 0 1px, transparent 3px),
+    radial-gradient(circle at 80% 61%, #bafffaca 0 1px, transparent 3px);
+  animation: jelly-granules 9s ease-in-out infinite alternate;
+}
+.jelly-core {
+  position: absolute; width: 75%; height: 79%; top: 10%; left: 11%; border-radius: 48% 52% 59% 41%;
+  background:
+    radial-gradient(ellipse at 51% 44%, #fcfffde0, var(--plasma) 17%, transparent 40%),
+    radial-gradient(ellipse at 39% 57%, var(--membrane) 8%, transparent 43%),
+    radial-gradient(ellipse at 59% 63%, color-mix(in srgb, var(--plasma) 76%, transparent), transparent 52%);
+  filter: blur(3px); opacity: .87; animation: core-drift 8s ease-in-out infinite alternate;
+}
+.jelly-rim { position: absolute; inset: 4px; border-radius: inherit; border: 1px solid #edfffd43; border-right-color: #edfffd1f; box-shadow: inset 2px 0 4px #f0fffb36, 0 0 4px #dcfffd49; }
+.jelly-ribbon { position: absolute; border: 5px solid #f0fffc0c; border-left-color: #f0fffc67; border-bottom-color: color-mix(in srgb, var(--plasma) 68%, transparent); border-radius: 50%; filter: blur(1px); transform: rotate(41deg); }
+.ribbon-one { width: 108%; height: 50%; top: 29%; left: -6%; }
+.ribbon-two { width: 59%; height: 103%; top: -2%; left: 23%; transform: rotate(-29deg); opacity: .62; }
+.jelly-shine { position: absolute; width: 52%; height: 18%; left: 12%; top: 12%; background: linear-gradient(175deg, #f3fffbb0, transparent); border-radius: 50%; transform: rotate(-31deg); filter: blur(2px); }
+.jelly-glint { position: absolute; z-index: 3; width: 9px; height: 3px; left: 25%; top: 17%; background: #fafffdf0; box-shadow: 0 0 7px #f0fffbd0; border-radius: 50%; transform: rotate(-32deg); }
+.jelly-shadow { position: absolute; bottom: 13px; width: 74px; height: 12px; left: 38px; background: #02081873; border-radius: 50%; filter: blur(7px); animation: shadow-breathe var(--pulse) ease-in-out infinite; }
+.jelly-aura { position: absolute; inset: 1px; border-radius: 50%; background: radial-gradient(ellipse at 51% 48%, color-mix(in srgb, var(--plasma) var(--halo), transparent), transparent 64%); filter: blur(10px); }
 .dragging .jelly-spring { transform: translateY(-6px) rotate(var(--tilt)) scale(.91, 1.12); transition: transform 110ms ease-out; }
-.dragging .jelly-body { animation-play-state: paused; }
+.dragging .jelly-body, .dragging .jelly-spring::before { animation-play-state: paused; }
 .dragging .jelly-shadow { opacity: .35; transform: scale(.7); }
-.listening .jelly-body { animation: listening 1.8s ease-in-out infinite; box-shadow: inset 1px 2px 3px #fffd, 0 0 18px color-mix(in srgb, var(--jelly-color) 38%, transparent); }
-.speaking .jelly-body { animation: speaking .7s ease-in-out infinite alternate; }
-.thinking .jelly-core, .starting .jelly-core { animation: core-drift 1s ease-in-out infinite alternate; }
-@keyframes jelly-breathe { 0%,100% { transform: translateY(0) rotate(-6deg); border-radius: 46% 54% 49% 51% / 46% 41% 59% 54%; } 50% { transform: translateY(-7px) rotate(4deg); border-radius: 55% 45% 53% 47% / 49% 56% 44% 51%; } }
-@keyframes core-drift { from { transform: translate(-10%, -8%) rotate(-15deg); } to { transform: translate(12%, 9%) rotate(20deg); } }
+.listening { --membrane: color-mix(in srgb, var(--jelly-color, #9c92ff) 32%, #38f6d0); --pulse: 2.8s; --halo: 43%; }
+.listening .jelly-body { animation: listening var(--pulse) ease-in-out infinite; }
+.thinking, .starting { --membrane: color-mix(in srgb, var(--jelly-color, #9c92ff) 25%, #ffb955); --halo: 36%; }
+.thinking .jelly-core, .starting .jelly-core { animation: core-drift 1.6s ease-in-out infinite alternate; }
+.speaking { --membrane: color-mix(in srgb, var(--jelly-color, #9c92ff) 36%, #69c7ff); --pulse: .85s; --halo: 51%; }
+.speaking .jelly-body { animation: speaking var(--pulse) ease-in-out infinite alternate; }
+.muted { --membrane: #75869c; --plasma: #98aaba; --depth: #263245; --halo: 7%; }
+.muted .jelly-spring::before, .muted .jelly-core, .muted .jelly-body::before { animation: none; opacity: .38; }
+.muted .jelly-body, .muted .jelly-shadow { animation: none; }
+.muted .jelly-spring::after {
+  content: ''; position: absolute; right: 3px; bottom: 4px; width: 15px; height: 15px; border-radius: 50%;
+  background: linear-gradient(135deg, transparent 42%, #ffe3b2 43% 56%, transparent 57%) center / 7px 7px no-repeat, #2a2839;
+  border: 1px solid #ffe3b2a0; box-shadow: 0 1px 7px #020818a0;
+}
+@keyframes jelly-breathe {
+  0%, 100% { transform: translateY(0) rotate(-4deg); }
+  50% { transform: translateY(-4px) rotate(3deg); border-radius: 52% 48% 51% 49% / 48% 52% 48% 52%; }
+}
+@keyframes jelly-membrane { 50% { transform: translateY(-2px) rotate(4deg) scale(1.035, .97); opacity: .92; } }
+@keyframes jelly-granules { from { transform: rotate(-8deg) scale(.91); opacity: .57; } to { transform: rotate(11deg) scale(1.04); opacity: .94; } }
+@keyframes core-drift { from { transform: translate(-8%, -4%) rotate(-12deg); } to { transform: translate(9%, 5%) rotate(15deg); } }
 @keyframes shadow-breathe { 50% { opacity: .5; transform: scale(.8); } }
-@keyframes listening { 50% { transform: scale(1.05, .96); } }
-@keyframes speaking { from { transform: scale(1.04,.94) rotate(-4deg); } to { transform: scale(.96,1.06) rotate(5deg); } }
+@keyframes listening { 50% { transform: translateY(-3px) scale(1.045, .965); } }
+@keyframes speaking { from { transform: scale(1.06, .94) rotate(-3deg); } to { transform: scale(.96, 1.06) rotate(4deg); } }
 .menu-dismiss { position: fixed; inset: 0; z-index: 10; }
-.context-menu { position: fixed; width: 240px; z-index: 11; border: 1px solid #ffffff1c; border-radius: 16px; padding: 9px; background: #22232bef; backdrop-filter: blur(24px); box-shadow: 0 16px 40px #0005; animation: arrive .16s ease-out; }
-.menu-label { display: flex; align-items: center; gap: 7px; font-size: 8px; color: #a8a7b9; letter-spacing: 1.7px; padding: 9px 9px 13px; }
-.menu-label i { width: 3px; height: 3px; border-radius: 50%; background: var(--jelly-color); }
+.context-menu {
+  position: fixed; width: 240px; z-index: 11; border: 1px solid #b6cdf32b; border-radius: 16px; padding: 9px;
+  background: radial-gradient(ellipse at 0 0, color-mix(in srgb, var(--jelly-color, #9c92ff) 22%, #202437) 0, transparent 62%), #181c28fa;
+  backdrop-filter: blur(24px); box-shadow: inset 0 1px #f2fbff14, 0 16px 40px #080d18a0; animation: arrive .16s ease-out;
+}
+.menu-label { display: flex; align-items: center; gap: 7px; font-size: 8px; color: #c9d4e5; letter-spacing: 1.7px; padding: 9px 9px 13px; }
+.menu-label i { width: 4px; height: 4px; border-radius: 50%; background: var(--jelly-color, #9c92ff); box-shadow: 0 0 8px var(--jelly-color, #9c92ff); }
 .context-menu button { width: 100%; display: flex; align-items: center; gap: 10px; padding: 11px 9px; border-radius: 8px; text-align: left; font-size: 12px; }
-.context-menu button:hover, .context-menu button:focus-visible { background: #ffffff0b; }
+.context-menu button > svg { color: #b8ccdd; flex: none; }
+.context-menu button:hover, .context-menu button:focus-visible { background: #d4efff12; }
+.context-menu button:focus-visible { outline-offset: -2px; }
 kbd { margin-left: auto; color: #898797; font: inherit; font-size: 10px; }
-.menu-rule { height: 1px; background: #ffffff0c; margin: 5px 2px; }
-.context-menu small { display: block; font-size: 9px; color: #9492a4; padding: 9px; }
+.context-menu kbd { color: #afbdcf; }
+.menu-rule { height: 1px; background: #d6ecff17; margin: 5px 2px; }
+.context-menu small { display: block; font-size: 9px; color: #aab6c6; padding: 9px; }
 .welcome-card, .settings-panel, .response-card { background: #1b1c24f7; border: 1px solid #ffffff17; box-shadow: 0 16px 50px #0003; border-radius: 22px; animation: arrive .22s ease-out; }
 .preview .welcome-card, .preview .settings-panel { width: min(404px, calc(100vw - 24px)); max-height: min(640px, calc(100dvh - 24px)); }
 .native .welcome-card, .native .settings-panel { margin: 8px; width: calc(100vw - 16px); height: calc(100vh - 16px); }
