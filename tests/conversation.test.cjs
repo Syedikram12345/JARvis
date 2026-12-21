@@ -257,3 +257,36 @@ test('speaks briefly in voice mode but keeps the same context in typed mode', as
   assert.equal(requests[0].options.num_ctx, 4096);
   assert.equal(requests[1].messages[1].content, 'Explain dark matter.');
 });
+
+test('fast plain replies stream fixed local text with no action schema or thinking output', async () => {
+  const chunks = [], requests = [];
+  const stream = () => new Response([
+    JSON.stringify({ message: { thinking: 'private', content: 'It is ' }, done: false }),
+    JSON.stringify({ message: { content: 'blue.' }, done: false }),
+    JSON.stringify({ done: true }),
+  ].join('\n') + '\n', { headers: { 'content-type': 'application/x-ndjson' } });
+  const assistant = createConversation({ fetchImpl: async (url, init) => {
+    requests.push({ url, body: init.body && JSON.parse(init.body) });
+    return url.endsWith('/api/tags') ? tags(['larger:latest', 'qwen2.5:1.5b']) : stream();
+  } });
+  assert.deepEqual(await assistant.chat('What color is it?', {}, 'voice', { plain: true, onChunk: piece => chunks.push(piece) }),
+    { message: 'It is blue.', handling: 'model' });
+  assert.deepEqual(chunks, ['It is ', 'It is blue.']);
+  const params = requests[1].body;
+  assert.equal(params.model, 'qwen2.5:1.5b');
+  assert.equal(params.stream, true);
+  assert.equal(params.think, false);
+  assert.equal(params.format, undefined);
+  assert.equal(params.options.num_predict, 96);
+  assert.match(params.messages[0].content, /one or two short spoken sentences/);
+  await assistant.chat('Explain in detail.', {}, 'typed', { plain: true });
+  assert.equal(requests.filter(req => req.url.endsWith('/api/tags')).length, 1);
+  assert.equal(requests[2].body.options.num_predict, 576);
+  assert.ok(requests[2].body.messages.some(m => m.content === 'It is blue.'));
+});
+
+test('an incomplete Ollama stream does not become a completed reply', async () => {
+  const assistant = createConversation({ fetchImpl: async () =>
+    new Response(JSON.stringify({ message: { content: 'Partial' }, done: false }) + '\n') });
+  await assert.rejects(assistant.chat('Question', { model: 'installed' }, 'voice', { plain: true }), /did not finish/);
+});

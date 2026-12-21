@@ -20,6 +20,7 @@ const localRuntime = createLocalRuntime();
 let setupState = { state: 'idle', message: '' };
 let setupController = null;
 let autoStartTask = null;
+const { createLocalMemory } = require('./local-memory.cjs');
 const { createStudyMode } = require('./study-mode.cjs');
 const { createFileFinder, normalizeSearchRoot } = require('./file-finder.cjs');
 const { createReminderStore } = require('./reminders.cjs');
@@ -41,6 +42,9 @@ let replyGeneration = 0;
 let pendingConfirmationId = null;
 let engine;
 let study;
+let memory;
+let lastSpeechDiagnostics;
+let diagnosticsTask;
 let fileFinder;
 let interruptWorker;
 let oneShotAllowedUntil = 0;
@@ -180,6 +184,13 @@ function speechExecutablePath() {
   return getSpeechExecutablePath({ isPackaged: app.isPackaged, resourcesPath: process.resourcesPath, desktopPath: __dirname });
 }
 
+function speechLaunchError(error) {
+  if (!app.isPackaged) return 'The Windows speech helper is unavailable. Run npm run build:speech, then restart JARVIS.';
+  if (error?.code === 'ENOENT') return 'The bundled Windows speech file is missing. Quit JARVIS and extract a fresh copy of the download.';
+  if (['EACCES', 'EPERM'].includes(error?.code)) return 'Windows blocked the speech helper. Check Windows Security’s Protection history; do not disable protection.';
+  return 'Windows could not start the bundled speech helper. Try a freshly extracted copy of JARVIS.';
+}
+
 function runSpeech(operation, extra = [], input = '', timeoutMs = 8_000) {
   if (process.platform !== 'win32') return Promise.reject(new Error('Windows offline speech is available on Windows only.'));
   return new Promise((resolve, reject) => {
@@ -198,7 +209,9 @@ function runSpeech(operation, extra = [], input = '', timeoutMs = 8_000) {
     child.stderr.setEncoding('utf8');
     child.stdout.on('data', (chunk) => { stdout = (stdout + chunk).slice(-32_000); });
     child.stderr.on('data', (chunk) => { stderr = (stderr + chunk).slice(-4_000); });
-    child.on('error', () => finish(new Error('The bundled Windows speech helper is unavailable. Run npm run build:speech, then restart the desktop app.')));
+    child.on('error', error => finish(new Error(speechLaunchError(error))));
+    child.stdin.on('error', () => {});
+
     child.on('close', (code) => {
       if (code !== 0) return finish(new Error(stderr.trim() || 'Windows speech service failed.'));
       try { finish(null, JSON.parse(stdout.trim())); } catch { finish(new Error('Windows speech service returned an invalid response.')); }
@@ -209,19 +222,27 @@ function runSpeech(operation, extra = [], input = '', timeoutMs = 8_000) {
   });
 }
 
-async function getStatus() {
-  let recognition = { ok: false, message: 'Offline speech recognition is available on Windows only.' };
-  let voices = [];
-  if (process.platform === 'win32') {
-    try { recognition = await runSpeech('listen', ['--check']); }
-    catch (error) { recognition = { ok: false, message: error.message }; }
-    try {
-      const response = await runSpeech('voices');
-      voices = Array.isArray(response.voices) ? response.voices.filter((voice) => voice && typeof voice.name === 'string' && typeof voice.language === 'string') : [];
-    } catch {
-      voices = [];
+async function speechDiagnostics(refresh) {
+  if (!refresh && lastSpeechDiagnostics && Date.now() - lastSpeechDiagnostics.at < 60_000) return lastSpeechDiagnostics;
+  if (diagnosticsTask) return diagnosticsTask;
+  diagnosticsTask = (async () => {
+    let recognition = { ok: false, message: 'Offline speech recognition is available on Windows only.' };
+    let voices = [];
+    if (process.platform === 'win32') {
+      const [rec, synth] = await Promise.allSettled([runSpeech('listen', ['--check']), runSpeech('voices')]);
+      recognition = rec.status === 'fulfilled' ? rec.value : { ok: false, message: rec.reason.message };
+      if (synth.status === 'fulfilled' && Array.isArray(synth.value.voices)) {
+        voices = synth.value.voices.filter(voice => voice && typeof voice.name === 'string' && typeof voice.language === 'string');
+      }
     }
-  }
+    lastSpeechDiagnostics = { at: Date.now(), recognition, voices };
+    return lastSpeechDiagnostics;
+  })().finally(() => { diagnosticsTask = null; });
+  return diagnosticsTask;
+}
+
+async function getStatus(refreshSpeech = false) {
+  const { recognition, voices } = await speechDiagnostics(refreshSpeech === true);
   return {
     desktop: true,
     platform: process.platform,
@@ -237,6 +258,7 @@ async function getStatus() {
 function saveSettings(partial) {
   return settingsWriteQueue.run(async () => {
     const next = validateSettings(partial, settings);
+    const startServices = next.manageLocalServices && (!settings.manageLocalServices || settings.speechEngine !== next.speechEngine);
     if (next.launchAtLogin !== settings.launchAtLogin) {
       const startup = startupOptions();
       if (!startup) throw new Error('Windows startup is available in the packaged app only.');
@@ -256,6 +278,7 @@ function saveSettings(partial) {
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setAlwaysOnTop(settings.alwaysOnTop);
     const snapshot = { ...settings };
     await persistSettings(snapshot);
+    if (startServices && !setupController) void startConfiguredServices();
     return getStatus();
   });
 }
@@ -324,7 +347,7 @@ async function runLocalSetup(controller) {
     const voices = speech.body?.voices || [];
     const voice = voices.includes('am_michael') ? 'am_michael' : voices.find(v => typeof v === 'string' && /^am_[a-z0-9_]+$/.test(v));
     if (!voice) throw new Error('Kokoro started but no U.S. English male voice is available.');
-    await saveSettings({ model: settings.model || model, speechEngine: 'neural', neuralVoice: voice, manageLocalServices: true });
+    await saveSettings({ model: settings.model || model, neuralVoice: voice, manageLocalServices: true });
     setupState = { state: 'ready', message: 'Local AI and natural voice are ready.' };
   } catch (error) {
     setupState = signal.aborted
@@ -350,6 +373,7 @@ function startConfiguredServices() {
     const failures = [];
     for (const name of ['ollama', 'kokoro']) {
       if (!settings.manageLocalServices) break;
+      if (name === 'kokoro' && settings.speechEngine === 'windows') continue;
       try {
         if ((await localRuntime.probe(name)).state === 'ready') continue;
         const config = name === 'ollama' ? await findOllamaExecutable() : await findKokoro({ dataDir: localDataDir() });
@@ -360,7 +384,7 @@ function startConfiguredServices() {
     if (!setupController && settings.manageLocalServices) {
       setupState = failures.length
         ? { state: 'error', message: failures.join(' and ') + ' did not start. Open Settings and run local setup to repair.' }
-        : { state: 'ready', message: 'Local AI and natural voice are ready.' };
+        : { state: 'ready', message: settings.speechEngine === 'windows' ? 'Local AI is ready. Built-in Windows voice is selected.' : 'Local AI and natural voice are ready.' };
     }
   })().finally(() => { autoStartTask = null; });
   return autoStartTask;
@@ -379,6 +403,8 @@ function initializeEngine() {
     write: contents => atomicWrite(reminderPath, contents),
     notify: showReminder,
   });
+  const memoryPath = path.join(app.getPath('userData'), 'local-memory.json');
+  memory = createLocalMemory({ read: () => fs.readFile(memoryPath, 'utf8'), write: contents => atomicWrite(memoryPath, contents) });
   study = createStudyMode({
     reminders: reminderStore,
     canOpenNotes: async () => {
@@ -389,8 +415,11 @@ function initializeEngine() {
   fileFinder = createFileFinder({ getRoots: () => settings.searchFolders, openPath: file => shell.openPath(file) });
   engine = createCommandEngine({
     reminders: reminderStore, saveNote,
-    extraCommands: async text => await study.execute(text) || await fileFinder.execute(text),
-    chat: (text, source) => conversation.chat(text, { ...settings }, source) });
+    extraCommands: async text => await memory.execute(text) || await study.execute(text) || await fileFinder.execute(text),
+    chat: (text, source, options) => {
+      options?.onModelStart?.();
+      return conversation.chat(text, { ...settings }, source, { plain: true, onChunk: options?.onChunk });
+    } });
 }
 
 function startupOptions() {
@@ -479,10 +508,26 @@ function invalidateReply() {
   confirmations?.invalidate();
 }
 
-async function execute(text, source) {
+async function execute(text, source, clientId) {
   invalidateReply();
   const generation = replyGeneration;
-  const result = await engine.execute(text, source === 'voice' ? 'voice' : 'typed');
+  const started = performance.now();
+  let routed = 'local', first = null, lastEmit = 0;
+  const options = {
+    onModelStart: () => { routed = 'model'; },
+    onChunk: message => {
+      const now = performance.now();
+      if (first === null) first = now;
+      if (generation !== replyGeneration || !Number.isSafeInteger(clientId) || now - lastEmit < 45 || !mainWindow || mainWindow.isDestroyed()) return;
+      lastEmit = now;
+      mainWindow.webContents.send('jarvis:reply-chunk', { clientId, message });
+    },
+  };
+  const answer = await engine.execute(text, source === 'voice' ? 'voice' : 'typed', options);
+  const result = {
+    ...answer,
+    receipt: { route: routed, elapsedMs: Math.round(performance.now() - started), firstMs: first === null ? null : Math.round(first - started) },
+  };
   if (generation !== replyGeneration) return { message: 'Reply canceled.' };
   if (!result.action) return result;
   const { type } = result.action;
@@ -492,7 +537,7 @@ async function execute(text, source) {
   if (type === 'openUrl' && !settings.allowWeb) return { message: 'Website actions are disabled in settings.' };
   const confirmation = confirmations.offer(result.action, result.action.label);
   pendingConfirmationId = confirmation.id;
-  return { message: result.message, confirmation };
+  return { message: result.message, confirmation, receipt: result.receipt };
 }
 
 async function runAction(action) {
@@ -613,12 +658,12 @@ function startListening(mode) {
       }
     });
     child.stderr.on('data', (chunk) => { stderr = (stderr + chunk).slice(-4_000); });
-    child.on('error', () => {
+    child.on('error', error => {
       clearTimeout(startupTimer);
       clearTimeout(onceTimer);
       if (listener === child) listener = null;
-      if (!rejected) { rejected = true; reject(new Error('The bundled Windows speech helper is unavailable. Run npm run build:speech, then restart the desktop app.')); }
-      else emitSpeech({ type: 'error', message: 'The bundled Windows speech helper is unavailable.' });
+      if (!rejected) { rejected = true; reject(new Error(speechLaunchError(error))); }
+      else emitSpeech({ type: 'error', message: speechLaunchError(error) });
     });
     child.on('close', (code) => {
       clearTimeout(startupTimer);
@@ -727,14 +772,22 @@ async function speak(request) {
       const timer = setTimeout(() => { child.kill(); done({ ok: false, message: 'Speech synthesis timed out.' }); }, 20_000);
       child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
       child.stdout.on('data', (chunk) => { stdout = (stdout + chunk).slice(-16_000); });
-      child.stderr.on('data', (chunk) => { stderr = (stderr + chunk).slice(-4_000); });
-      child.on('error', () => done({ ok: false, message: 'The bundled Windows speech helper is unavailable. Run npm run build:speech, then restart the desktop app.' }));
+      let announced = false;
+      child.stderr.on('data', chunk => {
+        stderr = (stderr + chunk).slice(-4_000);
+        if (!announced && speaking === child && stderr.includes('JARVIS_AUDIO_STARTED')) {
+          announced = true;
+          if (Number.isSafeInteger(request.token)) emitSpeech({ type: 'speaking', token: request.token });
+        }
+      });
+      child.on('error', error => done({ ok: false, message: speechLaunchError(error) }));
+      child.stdin.on('error', () => {});
       child.on('close', (code) => {
         try {
           const response = JSON.parse(stdout.trim());
           done(response && typeof response.ok === 'boolean' ? response : { ok: false, message: 'Windows speech service returned an invalid response.' });
         } catch {
-          done({ ok: false, message: stderr.trim() || (code === 0 ? 'Windows speech service returned an invalid response.' : 'Speech synthesis stopped.') });
+          done({ ok: false, message: stderr.replace(/JARVIS_AUDIO_STARTED/g, '').trim() || (code === 0 ? 'Windows speech service returned an invalid response.' : 'Speech synthesis stopped.') });
         }
       });
       child.stdin.end(`${payload}\n`, 'utf8');

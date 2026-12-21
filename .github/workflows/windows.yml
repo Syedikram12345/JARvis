@@ -30,6 +30,9 @@ jobs:
         run: node scripts/windows-smoke.cjs
         env:
           JARVIS_EXECUTABLE: release/win-unpacked/JARVIS.exe
+      - name: Smoke test actual Windows portable launcher
+        timeout-minutes: 3
+        run: node scripts/windows-portable-smoke.cjs
       - uses: actions/upload-artifact@v4
         with:
           name: JARVIS-Windows-x64

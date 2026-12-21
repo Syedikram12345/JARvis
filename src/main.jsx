@@ -4,7 +4,7 @@ import { ArrowRight, Check, ChevronLeft, Command, Mic, Power, Settings, Shield, 
 import { useVoice } from './voice';
 import './styles.css';
 const desktop = Boolean(window.jarvis);
-const defaults = { color: '#9c92ff', voice: '', rate: 0, volume: 80, alwaysOnTop: true, model: '', speechEngine: 'auto', neuralVoice: 'af_heart', allowApps: true, allowWeb: true, allowClipboard: true, allowNotes: true, preferredName: 'Boss', onboardingComplete: false, micEnabled: true, launchAtLogin: false, bargeIn: true, searchFolders: [] };
+const defaults = { color: '#9c92ff', voice: '', rate: 0, volume: 80, alwaysOnTop: true, model: '', speechEngine: 'windows', neuralVoice: 'af_heart', allowApps: true, allowWeb: true, allowClipboard: true, allowNotes: true, preferredName: 'Boss', onboardingComplete: false, micEnabled: true, speakTypedReplies: false, launchAtLogin: false, bargeIn: true, searchFolders: [] };
 const colors = [
   { name: 'Iris', value: '#9c92ff' }, { name: 'Glacier', value: '#72cbe8' },
   { name: 'Jade', value: '#7bd9b1' }, { name: 'Rose', value: '#ed9eb8' }, { name: 'Amber', value: '#e8bc7c' }
@@ -26,6 +26,7 @@ function Jelly({ phase, dragging, tilt }) {
   return <div className={`jelly-space ${phase} ${dragging ? 'dragging' : ''}`} style={{ '--tilt': `${tilt}deg` }} aria-hidden="true">
     <div className="jelly-aura" /><div className="jelly-shadow" /><div className="jelly-spring"><div className="jelly-body">
       <div className="jelly-core" /><div className="jelly-ribbon ribbon-one" /><div className="jelly-ribbon ribbon-two" /><div className="jelly-rim" /><div className="jelly-shine" /><div className="jelly-glint" />
+      <span className="jelly-face"><i className="jelly-eye jelly-eye-left" /><i className="jelly-eye jelly-eye-right" /><i className="jelly-mouth" /></span>
     </div></div>
   </div>;
 }
@@ -34,6 +35,8 @@ function App() {
   const [status, setStatus] = useState({ voices: [], speechAvailable: false });
   const [panel, setPanel] = useState('none');
   const [message, setMessage] = useState('');
+  const [streamText, setStreamText] = useState('');
+  const [receipt, setReceipt] = useState(null);
   const [error, setError] = useState('');
   const [voiceError, setVoiceError] = useState('');
   const [input, setInput] = useState('');
@@ -55,6 +58,7 @@ function App() {
   const requestId = useRef(0);
   const live = useRef({});
   const panelBody = useRef(null);
+  const streamTarget = useRef(null);
   const menuRef = useRef(null);
   const jellyRef = useRef(null);
   const initialized = useRef(false);
@@ -62,6 +66,13 @@ function App() {
   const voice = useVoice({ desktop, settings, onText: text => submit(text, 'voice'), onError: setError, onOutputError: setVoiceError });
   const [browserVoices, setBrowserVoices] = useState([]);
   useEffect(() => { if (panelBody.current) panelBody.current.scrollTop = 0; }, [panel]);
+  useEffect(() => {
+    if (!desktop || typeof window.jarvis.onReplyChunk !== 'function') return;
+    return window.jarvis.onReplyChunk(chunk => {
+      if (chunk?.clientId !== requestId.current || streamTarget.current !== chunk.clientId || typeof chunk.message !== 'string') return;
+      setStreamText(chunk.message.slice(0, 8000));
+    });
+  }, []);
   useEffect(() => {
     if (desktop) window.jarvis.setPanel(panel).catch(e => setError(e.message));
     if (panel === 'none' && previousPanel.current !== 'none') jellyRef.current?.focus({ preventScroll: true });
@@ -116,7 +127,8 @@ function App() {
       if (desktop) await window.jarvis.cancelReply();
       setConfirmation(null);
     }
-    setMenu(null); setSaved(''); setVoiceError('');
+    setMenu(null); setSaved(''); setVoiceError(''); setStreamText('');
+    streamTarget.current = null;
     if (next !== 'command') setError('');
     await voice.stop(); setPanel(next);
     if (desktop && live.current.settings.micEnabled === true && ['none', 'command'].includes(next)) await voice.start();
@@ -198,6 +210,7 @@ function App() {
     const text = raw.trim();
     if (!text || busyRef.current) return;
     const command = text.replace(/[.!?]+$/, '').toLowerCase().replace(/^(?:(?:hey|hi|hello)[, ]+)?jarvis\b[, ]*(?:please\s+)?/i, '').trim();
+    const speakThis = source === 'voice' || live.current.settings.speakTypedReplies === true;
     const showReply = source !== 'voice' || (desktop && live.current.settings.micEnabled === false) || ['command', 'response'].includes(live.current.panel);
     if (['stop', 'stop talking'].includes(command)) {
       await voice.interrupt();
@@ -209,31 +222,35 @@ function App() {
     if (['stop listening', 'go to sleep', 'mute microphone', 'mute the microphone'].includes(command)) { await setMicrophone(false); setPanel('none'); return; }
     if (['new conversation', 'clear conversation', 'forget this conversation'].includes(command)) {
       if (desktop) await window.jarvis.clearConversation();
-      setMessage('A fresh start. What would you like to talk about?'); setConfirmation(null);
+      setMessage('Conversation cleared.'); setReceipt(null); setConfirmation(null);
       if (showReply) setPanel('response');
       await voice.pause();
-      await voice.speak('A fresh start. What would you like to talk about?');
+      if (speakThis) await voice.speak('Conversation cleared.');
       voice.resume(); return;
     }
     if (command === 'open settings') return openPanel('settings');
     const id = ++requestId.current;
-    setError(''); setVoiceError(''); busyRef.current = true; setBusy(true); setInput('');
+    setError(''); setVoiceError(''); setMessage(''); setStreamText(''); setReceipt(null);
+    streamTarget.current = showReply ? id : null;
+    busyRef.current = true; setBusy(true); setInput('');
     try {
       await voice.pause();
       let result;
       if (desktop) {
         if (confirmation && ['confirm', 'yes', 'approve'].includes(command)) result = await window.jarvis.confirm(confirmation.id);
         else if (confirmation && ['cancel', 'no'].includes(command)) result = await window.jarvis.cancel(confirmation.id);
-        else result = await window.jarvis.execute(text, source);
+        else result = await window.jarvis.execute(text, source, id);
       } else if (/\b(time|date)\b/.test(command)) result = { message: new Date().toLocaleString(undefined, { dateStyle: 'full', timeStyle: 'short' }) };
       else result = { message: 'This is a visual preview. Run the Windows companion for local voice and computer commands. Nothing was changed on your computer.' };
       if (id !== requestId.current) return;
-      setMessage(result.message); setConfirmation(result.confirmation || null);
+      streamTarget.current = null;
+      setStreamText(''); setMessage(result.message); setConfirmation(result.confirmation || null);
+      if (result.receipt) setReceipt({ ...result.receipt, source, input: text.slice(0, 260) });
       if (showReply) setPanel('response');
-      const spoken = result.confirmation ? `${result.confirmation.label}. Say confirm to approve, or cancel. ${result.message}` : result.message;
-      await voice.speak(spoken);
+      const spoken = result.confirmation ? `${result.confirmation.label}? Say confirm to approve, or cancel.` : result.message;
+      if (speakThis) await voice.speak(spoken);
     } catch (e) { if (id === requestId.current) { const failure = e.message || 'That request could not be completed.'; setError(failure); if (showReply) setPanel('response'); else await voice.speak(failure); } }
-    finally { if (id === requestId.current) { busyRef.current = false; setBusy(false); voice.resume(); } }
+    finally { if (id === requestId.current) { streamTarget.current = null; setStreamText(''); busyRef.current = false; setBusy(false); voice.resume(); } }
   }
   function showMenu(e) {
     e.preventDefault();
@@ -286,7 +303,7 @@ function App() {
       onContextMenu={showMenu} onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerEnd} onPointerCancel={pointerEnd} onLostPointerCapture={e => { if (drag.current) pointerEnd(e); }}
       onClick={e => { if (e.detail === 0) toggleListening(); }} onKeyDown={e => { if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) showMenu(e); }}>
       <Jelly phase={phase} dragging={dragging} tilt={tilt} />
-      <span className="sr-only" role="status">{error || (phase === 'listening' ? 'I’m listening' : phase === 'speaking' ? 'Speaking' : phase === 'starting' ? 'Connecting to your microphone' : phase === 'muted' ? 'Microphone muted' : 'Tap to talk')}</span>
+      <span className="sr-only" role="status">{error || (phase === 'listening' ? 'I’m listening' : phase === 'speaking' ? 'Speaking' : phase === 'thinking' ? 'Thinking' : phase === 'starting' ? 'Connecting to your microphone' : phase === 'muted' ? 'Microphone muted' : 'Tap to talk')}</span>
     </button>}
     {menu && <><div className="menu-dismiss" onPointerDown={() => setMenu(null)} /><div ref={menuRef} className="context-menu" role="menu" aria-label="Companion controls" style={{ left: menu.x, top: menu.y }} onKeyDown={e => {
       if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) {
@@ -311,6 +328,14 @@ function App() {
     </section>}
     {['command', 'response'].includes(panel) && <section className="response-card" aria-label="Conversation"><header><span className="eyebrow">{error ? 'LET’S FIX THAT' : busy ? 'THINKING…' : voice.enabled ? 'LET’S TALK' : 'AT YOUR SERVICE'}</span><button aria-label="Back to companion" onClick={() => openPanel('none')}><X size={17} /></button></header>
       <div className="response-content">{(busy || voice.phase === 'speaking' || voice.enabled) && <button className="outline-button" onClick={() => openPanel('command')}>Stop conversation</button>}{(error || message) && <p className={`response ${error ? 'error' : ''}`} role={error ? 'alert' : 'status'}>{error || message}</p>}
+      {streamText && !error && <p className="response response-stream" aria-live="off">{streamText}</p>}
+      {!message && !error && !busy && <p className="response-idle">Ask a question or give a command.</p>}
+      {receipt && <details className="request-receipt"><summary>Last request</summary><dl>
+        <dt>{receipt.source === 'voice' ? 'Heard' : 'Typed'}</dt><dd>{receipt.input}</dd>
+        <dt>Handled by</dt><dd>{receipt.route === 'model' ? 'Local AI' : 'Offline command'}</dd>
+        {receipt.firstMs != null && <><dt>First text</dt><dd>{receipt.firstMs} ms</dd></>}
+        <dt>Answer ready</dt><dd>{receipt.elapsedMs} ms</dd>
+      </dl></details>}
       {voiceError && <p className="field-hint" role="alert">{voiceError}</p>}
       {(error || voiceError) && <button className="panel-link" onClick={() => openPanel('settings')}>{voiceError ? 'Check voice settings' : 'Check microphone settings'} <ArrowRight size={14} /></button>}
       {confirmation && <div className="confirmation"><p>{confirmation.label}</p><button disabled={busy} onClick={() => submit('confirm')}>Confirm</button><button disabled={busy} onClick={() => submit('cancel')}>Cancel</button></div>}</div>
@@ -339,6 +364,7 @@ function App() {
         </section>}
         {desktop && <LocalSetup onReady={refreshLocalSettings} autoStart={settings.manageLocalServices === true}
           onAutoStart={value => update({ manageLocalServices: value })} />}
+        {desktop && <Toggle label="Read typed answers aloud" value={settings.speakTypedReplies} onChange={value => update({ speakTypedReplies: value })} />}
         <AISettings settings={settings} update={update} onClear={async () => { await voice.stop(); await window.jarvis.clearConversation(); setMessage(''); setConfirmation(null); }} />
         <section className="setting-section"><h3>Find your voice.</h3><label className="field-label" htmlFor="voice">Installed voice</label><select id="voice" value={settings.voice} onChange={e => update({
               voice: e.target.value

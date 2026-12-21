@@ -128,7 +128,7 @@ export function useVoice({
     if (current.current.oneShot) { stop().catch(() => {}); return; }
     if (current.current.enabled) current.current.timer = setTimeout(listen, 300); else setPhase('idle');
   }
-  async function playAudio(encoded, volume) {
+  async function playAudio(encoded, volume, onPlaying) {
     const bytes = Uint8Array.from(atob(encoded), c => c.charCodeAt(0));
     const url = URL.createObjectURL(new Blob([bytes], { type: 'audio/wav' }));
     const audio = new Audio(url);
@@ -139,13 +139,14 @@ export function useVoice({
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        audio.onended = null; audio.onerror = null;
+        audio.onended = null; audio.onerror = null; audio.onplaying = null;
         audio.pause(); URL.revokeObjectURL(url);
         current.current.finishSpeech = null;
         if (error) reject(error); else resolve();
       };
       const timer = setTimeout(() => finish(new Error('Voice playback timed out.')), 180000);
       current.current.finishSpeech = () => finish();
+      audio.onplaying = onPlaying;
       audio.onended = () => finish();
       audio.onerror = () => finish(new Error('The local neural voice returned audio that could not be played.'));
       audio.play().catch(finish);
@@ -154,7 +155,7 @@ export function useVoice({
   async function speak(text) {
     if (!callbacks.current.settings.volume) return;
     const generation = ++current.current.speechGeneration;
-    setPhase('speaking');
+    setPhase('thinking');
     try {
       if (desktop) {
         const {
@@ -171,10 +172,13 @@ export function useVoice({
           text: text.slice(0, 2000),
           voice,
           rate,
-          volume
+          volume,
+          token: generation
         });
         if (generation !== current.current.speechGeneration || result?.canceled) return;
-        if (result?.audio) await playAudio(result.audio, volume);
+        if (result?.audio) await playAudio(result.audio, volume, () => {
+          if (generation === current.current.speechGeneration) setPhase('speaking');
+        });
         if (result?.ok === false) throw new Error(result.message || 'Speech output is unavailable.');
       } else if (window.speechSynthesis) {
         await new Promise(resolve => {
@@ -192,6 +196,7 @@ export function useVoice({
             resolve();
           };
           current.current.finishSpeech = finish;
+          utterance.onstart = () => { if (generation === current.current.speechGeneration) setPhase('speaking'); };
           utterance.onend = finish;
           utterance.onerror = finish;
           window.speechSynthesis.speak(utterance);
@@ -209,6 +214,7 @@ export function useVoice({
   useEffect(() => {
     if (!desktop) return;
     return window.jarvis.onSpeech(event => {
+      if (event.type === 'speaking' && event.token === current.current.speechGeneration) setPhase('speaking');
       if (!current.current.enabled) return;
       if (event.type === 'ready') setPhase('listening');
       if (event.type === 'interrupt') void interrupt().catch(() => {});

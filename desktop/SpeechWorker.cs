@@ -219,6 +219,7 @@ internal static class SpeechWorker
                 synthesizer.Rate = rate;
                 synthesizer.Volume = volume;
                 synthesizer.SetOutputToDefaultAudioDevice();
+                synthesizer.SpeakStarted += delegate { Console.Error.WriteLine("JARVIS_AUDIO_STARTED"); };
                 synthesizer.Speak(text);
             }
             Write(new Dictionary<string, object> { { "ok", true } });

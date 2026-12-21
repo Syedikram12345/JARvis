@@ -1,9 +1,9 @@
 'use strict';
 
 const DEFAULT_SETTINGS = Object.freeze({
-  color: '#9c92ff', voice: '', speechEngine: 'auto', neuralVoice: 'af_heart', rate: 0, volume: 80, alwaysOnTop: true,
+  color: '#9c92ff', voice: '', speechEngine: 'windows', neuralVoice: 'af_heart', rate: 0, volume: 80, alwaysOnTop: true,
   model: '', allowApps: true, allowWeb: true, allowClipboard: true,
-  allowNotes: true, preferredName: 'Boss', onboardingComplete: false, micEnabled: true, launchAtLogin: false, bargeIn: true, manageLocalServices: false, searchFolders: Object.freeze([]),
+  allowNotes: true, preferredName: 'Boss', onboardingComplete: false, micEnabled: true, launchAtLogin: false, bargeIn: true, manageLocalServices: false, speakTypedReplies: false, searchFolders: Object.freeze([]),
 });
 const path = require('node:path');
 const { fileURLToPath } = require('node:url');

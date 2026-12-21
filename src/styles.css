@@ -192,3 +192,96 @@ ol { padding-left: 18px; line-height: 1.7; }
 .ai-settings .field-label { margin-top: 15px; }
 .ai-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
 .ai-settings code { overflow-wrap: anywhere; }
+
+/* Compact desktop surfaces use the same palette as the jelly without competing with it. */
+.jelly-button { position: relative; }
+.jelly-button::after {
+  position: absolute; bottom: 5px; left: 50%; transform: translateX(-50%); white-space: nowrap;
+  display: flex; align-items: center; padding: 3px 8px;
+  color: var(--status-ink, #e9efff); background: #151b29ee; border: 1px solid currentColor;
+  border-radius: 999px; font-size: 9px; font-weight: 600; letter-spacing: .025em; line-height: 1.2;
+  pointer-events: none;
+}
+.jelly-button:has(.listening)::after { content: 'Listening'; --status-ink: #a4f7de; }
+.jelly-button:has(.starting)::after { content: 'Connecting'; --status-ink: #ffd998; }
+.jelly-button:has(.thinking)::after { content: 'Thinking'; --status-ink: #ffd998; }
+.jelly-button:has(.speaking)::after { content: 'Speaking'; --status-ink: #a7dcff; }
+.jelly-button:has(.muted)::after { content: 'Mic muted'; --status-ink: #ced8e5; }
+
+.response-card, .settings-panel {
+  background: radial-gradient(ellipse at 0 0, #28314c 0, transparent 50%), #161c2a;
+  border-color: #bbcbe32e; box-shadow: inset 0 1px #edf6ff12, 0 16px 40px #04071355;
+}
+.response-card { padding: 16px; }
+.response-card header { min-height: 34px; padding-bottom: 8px; border-bottom: 1px solid #bfcfea20; }
+.response-card header .eyebrow, .panel-heading .eyebrow { color: #c5d5ec; letter-spacing: .13em; }
+.response-card header button {
+  display: grid; place-items: center; width: 32px; height: 32px; flex: none;
+  border: 1px solid #c0d1ec2b; border-radius: 10px; color: #c5d5eb;
+}
+.response-card header button:hover, .round-button:hover { background: #b1c8eb23; }
+.response-content { min-height: 0; padding: 12px 3px 12px 0; scrollbar-width: thin; scrollbar-color: #67748d transparent; }
+.response { font-size: 14px; line-height: 1.52; margin: 6px 0 14px; color: #edf4ff; white-space: pre-wrap; }
+.response.error { color: #ffd0d4; }
+.response-idle { color: #b5c4da; max-width: 29ch; }
+.response-stream { border-left: 2px solid #93dfec; padding-left: 10px; }
+.request-receipt { margin: 10px 0 4px; padding: 0 9px; border: 1px solid #b2cee624; border-radius: 9px; background: #1118259c; color: #b9c8dd; }
+.request-receipt summary { padding: 7px 0; color: #c8d9ee; font-size: 11px; }
+.request-receipt dl { margin: 0 0 9px; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 5px 11px; }
+.request-receipt dt { font-weight: 600; }
+.request-receipt dd { margin: 0; overflow-wrap: anywhere; }
+.command-form { align-items: stretch; gap: 8px; padding-top: 10px; border-color: #b3c9ea28; }
+.command-form input, .settings-panel input:not([type=range]):not([type=checkbox]), .settings-panel select {
+  color: #f0f5ff; background: #101725; border-color: #b6ccec39;
+}
+.command-form input { flex: 1; padding: 10px 11px; }
+.command-form input::placeholder, .settings-panel input::placeholder { color: #a2b1c9; }
+.command-form button {
+  width: 40px; padding: 0; flex: none; display: grid; place-items: center;
+  background: #b8cdfd; color: #15203c; border: 1px solid #d6e3ff80;
+}
+.command-form button:hover:not(:disabled) { background: #d4e2ff; }
+.command-form button:disabled { background: #566886; border-color: #a8bad64a; color: #e8efff; opacity: .65; }
+.confirmation { padding: 10px; border-radius: 10px; border: 1px solid #ffd39655; background: #54402b55; }
+.confirmation p { margin: 0 0 9px; color: #ffe3b8; }
+.settings-panel .panel-heading { padding: 15px 17px; border-color: #bfcfea29; }
+.settings-panel h2 { color: #f0f5ff; font-weight: 600; }
+.settings-panel .panel-body { padding: 0 17px 15px; scrollbar-color: #67748d transparent; }
+.settings-panel .setting-section { padding: 15px 0; border-color: #b3c9ea24; }
+.settings-panel .section-label, .settings-panel h3 { color: #e0eaff; font-weight: 600; }
+.settings-panel .field-label, .settings-panel .field-hint, .settings-panel details { color: #b8c6db; }
+.settings-panel .panel-footer { padding: 11px 16px; border-color: #bfcfea29; color: #b8c6db; }
+.settings-panel .outline-button, .response-card .outline-button { border-color: #b6ccec46; color: #dfebff; }
+.settings-panel :focus-visible, .response-card :focus-visible { outline-color: #a8ddff; outline-offset: 2px; }
+
+/* A non-human face suspended just below the cell’s transparent membrane. */
+.jelly-face {
+  position: absolute; z-index: 4; inset: 24% 17% 17%; pointer-events: none;
+  transform: rotate(-3deg); transition: transform .28s ease;
+}
+.jelly-eye {
+  position: absolute; top: 23%; width: 23%; height: 34%; display: block;
+  border-radius: 57% 42% 52% 48%;
+  background: radial-gradient(ellipse at 38% 27%, #f4ffff 0 12%, #84d9de 15%, #16283f 27%, #0b132a 64%, #3c5780 100%);
+  border: 1px solid #d2ffffad; box-shadow: 0 0 5px #b8faff69;
+  transition: transform .24s ease, height .24s ease, top .24s ease;
+  animation: jelly-blink 7.5s infinite;
+}
+.jelly-eye-left { left: 15%; transform: rotate(-15deg); }
+.jelly-eye-right { right: 15%; transform: rotate(12deg); }
+.jelly-mouth {
+  position: absolute; left: 39%; top: 65%; width: 22%; height: 11%; display: block;
+  border-radius: 20% 30% 60% 60%; background: #0d1430;
+  box-shadow: inset 0 -2px #c9faff8e, 0 1px 4px #1929457a;
+  transition: height .23s ease, width .23s ease, border-radius .23s ease;
+}
+.listening .jelly-eye { top: 19%; height: 42%; }
+.listening .jelly-face { transform: rotate(0deg) scale(1.04); }
+.thinking .jelly-face { transform: rotate(-10deg) translateY(-2px); }
+.thinking .jelly-eye-right { transform: rotate(14deg) translateY(-3px); }
+.thinking .jelly-mouth { width: 15%; border-radius: 50%; }
+.speaking .jelly-mouth { height: 20%; border-radius: 50%; animation: jelly-mouth-talk .48s ease-in-out infinite alternate; }
+.muted .jelly-eye { top: 38%; height: 10%; animation: none; background: #233048; border-color: #c5d6e08f; }
+.muted .jelly-mouth { height: 6%; opacity: .7; }
+@keyframes jelly-blink { 0%, 43%, 47%, 83%, 86%, 100% { scale: 1 1; } 45%, 84.5% { scale: 1 .12; } }
+@keyframes jelly-mouth-talk { from { scale: .9 .34; } to { scale: 1.2 1; } }

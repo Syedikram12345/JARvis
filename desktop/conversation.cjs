@@ -85,6 +85,63 @@ async function readBoundedJson(response) {
   return JSON.parse(raw);
 }
 
+async function readPlainStream(response, onChunk, isCurrent) {
+  const reader = response.body?.getReader?.();
+  if (!reader) throw new Error('Your Ollama version did not return a streaming response.');
+  const decoder = new TextDecoder();
+  let buffer = '', reply = '', size = 0, finished = false;
+  function consume(line) {
+    if (!line.trim()) return;
+    const record = JSON.parse(line);
+    if (record.error) throw new Error('Ollama could not finish that answer.');
+    const piece = record.message?.content;
+    if (typeof piece === 'string' && piece && !finished) {
+      if (reply.length + piece.length > 8_000) throw new Error('The local reply exceeded its output limit.');
+      reply += piece;
+      if (isCurrent()) {
+        try { onChunk?.(reply); } catch { /* A closed display must not stop the model. */ }
+      }
+    }
+    if (record.done === true) finished = true;
+  }
+  try {
+    while (!finished) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > MAX_RESPONSE_CHARS) throw new Error('The local model response was too large.');
+      buffer += decoder.decode(value, { stream: true });
+      let index;
+      while ((index = buffer.indexOf('\n')) !== -1) {
+        const line = buffer.slice(0, index);
+        buffer = buffer.slice(index + 1);
+        consume(line);
+        if (finished) break;
+      }
+    }
+    if (!finished) consume(buffer + decoder.decode());
+    if (!finished || !reply.trim()) throw new Error('Ollama did not finish an answer. Try a shorter question.');
+    return reply.trim();
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
+function plainPrompt(settings, source, expanded) {
+  const name = typeof settings.preferredName === 'string' ? settings.preferredName.trim().slice(0, 40) : '';
+  const intro = name ? 'The user’s preferred name is ' + JSON.stringify(name) + '. Use it sparingly.' : '';
+  const length = expanded ? 'The user asked for more detail. Include only what is relevant.'
+    : source === 'voice' ? 'Answer in one or two short spoken sentences, without Markdown.'
+    : 'Answer directly. Prefer one short paragraph unless more detail is asked for.';
+  return [
+    'You are JARVIS, a local chat assistant. This reply is text only; you cannot take actions, see files, or browse.',
+    'Give the answer first. No greeting, summary, or follow-up question unless it is needed. Match the user’s language.',
+    'Do not guess. Say when you do not know, and never claim an action completed. Do not output tool calls or internal reasoning.',
+    intro, length,
+  ].filter(Boolean).join(' ');
+}
+
 function createConversation({
   fetchImpl = globalThis.fetch,
   now = () => new Date(),
@@ -97,6 +154,8 @@ function createConversation({
   let pendingChars = 0;
   let generation = 0;
   let settingsKey = null;
+  let cachedAutoModel = null;
+  let cachedAutoUntil = 0;
   const activeControllers = new Set();
   let serial = Promise.resolve();
   const pendingActions = [];
@@ -127,10 +186,10 @@ function createConversation({
     invalidate();
   }
 
-  async function request(path, options = {}) {
+  async function request(path, options = {}, parse = readBoundedJson, limitMs = timeoutMs) {
     const controller = new AbortController();
     activeControllers.add(controller);
-    const timer = setTimeout(() => controller.abort(new Error('The local model request timed out.')), timeoutMs);
+    const timer = setTimeout(() => controller.abort(new Error('The local model request timed out.')), limitMs);
     let rejectAbort;
     const aborted = new Promise((_, reject) => { rejectAbort = reject; });
     const onAbort = () => rejectAbort(controller.signal.reason || new Error('The local model request was cancelled.'));
@@ -154,7 +213,7 @@ function createConversation({
           }
           throw new Error(`The local model service returned HTTP ${response?.status || 'error'}${detail ? `: ${detail}` : '.'}`);
         }
-        return readBoundedJson(response);
+        return parse(response);
       })();
       return await Promise.race([operation, aborted]);
     } catch (error) {
@@ -238,7 +297,7 @@ function createConversation({
     }
   }
 
-  function chat(text, settings = {}, source = 'typed') {
+  function chat(text, settings = {}, source = 'typed', { plain = false, onChunk } = {}) {
     const userText = typeof text === 'string' ? text.trim() : '';
     if (!userText) return Promise.reject(new Error('Please say or type something to start the conversation.'));
     if (userText.length > 8000) return Promise.reject(new Error('That message is too long. Please keep it under 8,000 characters.'));
@@ -254,10 +313,37 @@ function createConversation({
       if (requestGeneration !== generation) throw new Error('The conversation was reset or settings changed before the reply finished.');
       let model = typeof settings.model === 'string' ? settings.model.trim() : '';
       if (!model) {
-        const models = await discoverModels();
-        if (requestGeneration !== generation) throw new Error('The conversation was reset or settings changed before the reply finished.');
-        model = models[0] || '';
+        if (plain && cachedAutoModel && Date.now() < cachedAutoUntil) model = cachedAutoModel;
+        else {
+          const models = await discoverModels();
+          if (requestGeneration !== generation) throw new Error('The conversation was reset or settings changed before the reply finished.');
+          model = plain && models.includes('qwen2.5:1.5b') ? 'qwen2.5:1.5b' : models[0] || '';
+          if (plain && model) { cachedAutoModel = model; cachedAutoUntil = Date.now() + 60_000; }
+        }
         if (!model) throw new Error('No local Ollama models are installed. Install a model in Ollama, then try again.');
+      }
+      if (plain) {
+        const expanded = /\b(?:in detail|step by step|explain fully|elaborate|give (?:me )?more detail)\b/i.test(userText);
+        const recent = history.slice(-6).map(entry => ({ ...entry, content: entry.content.slice(0, 700) }));
+        const budget = source === 'voice' ? (expanded ? 190 : 96) : (expanded ? 576 : 240);
+        let answer;
+        try {
+          answer = await request('/api/chat', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              model, stream: true, think: false, keep_alive: '5m',
+              options: { num_ctx: 2048, num_predict: budget, temperature: 0.25 },
+              messages: [{ role: 'system', content: plainPrompt(settings, source, expanded) }, ...recent, { role: 'user', content: userText }],
+            }),
+          }, response => readPlainStream(response, onChunk, () => requestGeneration === generation), Math.min(timeoutMs, 45_000));
+        } catch (error) {
+          cachedAutoModel = null; cachedAutoUntil = 0;
+          throw error;
+        }
+        if (requestGeneration !== generation) throw new Error('The conversation was reset or settings changed before the reply finished.');
+        appendTurn(userText, answer);
+        return { message: answer, handling: 'model' };
       }
       const messages = [
         { role: 'system', content: systemPrompt(settings, source) },

@@ -59,38 +59,114 @@ function isAllowedHttpsUrl(value) {
 }
 
 function stripJarvisAddress(text) {
-  return text.replace(/^(?:(?:hey|hi|hello)(?:\s*,\s*|\s+))?jarvis\b(?:\s*[,!:—-]\s*|\s+)(?:please\s+)?/i, '').trim();
+  return text.replace(/^(?:(?:hey|hi|hello|yo)(?:\s*,\s*|\s+))?jarvis\b(?:\s*[,!:—-]\s*|\s+)(?:please\s+)?/i, '').trim();
+}
+
+const APPS = Object.freeze({
+  calculator: 'calculator', calc: 'calculator',
+  'text editor': 'textEditor', editor: 'textEditor', notepad: 'textEditor',
+  browser: 'browser', 'web browser': 'browser', 'default browser': 'browser',
+});
+const WINDOWS_APPS = Object.freeze({
+  chrome: 'chrome', 'google chrome': 'chrome', edge: 'edge', 'microsoft edge': 'edge',
+  paint: 'paint', 'file explorer': 'explorer', explorer: 'explorer', 'task manager': 'taskManager',
+});
+const SITES = Object.freeze({
+  youtube: 'www.youtube.com', 'you tube': 'www.youtube.com', gmail: 'mail.google.com',
+  whatsapp: 'web.whatsapp.com', 'whatsapp web': 'web.whatsapp.com', github: 'github.com',
+  google: 'www.google.com', wikipedia: 'www.wikipedia.org', reddit: 'www.reddit.com',
+  instagram: 'www.instagram.com', maps: 'maps.google.com', 'google maps': 'maps.google.com',
+});
+const GREETING = /^(?:(?:hey|hi|hello|yo)(?:\s+there)?|(?:hey|hi|hello|yo)(?:\s*,\s*|\s+)jarvis|good (?:morning|afternoon|evening)(?:,? jarvis)?|jarvis),?$/i;
+const TIME_REQUEST = /^(?:what(?:'s| is) (?:the (?:current )?time)|what time is it|tell me (?:what time it is|the (?:current )?time)|(?:the )?(?:current )?time)(?: (?:right )?now)?$/;
+const DATE_REQUEST = /^(?:what(?:'s| is) (?:the (?:current )?date|today's date)|what (?:day|date) is (?:it|today)|tell me (?:the (?:current )?date|today's date|what day it is)|(?:the )?(?:current )?date)(?: today)?$/;
+const UNSUPPORTED_OPEN = /^(?:(?:an?|the)\s+)?(?:terminal|command prompt|cmd|powershell|windows powershell|registry editor|regedit)(?:\s+(?:app|window))?$/;
+const EXECUTABLE_NAME = /^[^\s/\\]+\.(?:exe|msi|bat|cmd|ps1|vbs|scr|lnk|url)$/i;
+const UNSUPPORTED_RUN = /^(?:run|execute)\s+(?:(?:(?:an?|the|this)\s+)?(?:powershell|terminal|shell|cmd)(?:\s|$)|(?:(?:the|this)\s+)?(?:command|script)(?:\s|$)|rm\s+-)/i;
+const OPEN_LIMIT = 'I can only open approved apps or public HTTPS websites.';
+
+function stripPolitePrefix(text) {
+  return text.replace(/^(?:(?:could|can|would|will)\s+you\s+)?please(?:\s*,\s*|\s+)|^(?:could|can|would|will)\s+you\s+(?:please(?:\s*,\s*|\s+))?/i, '').trim();
+}
+
+function fastIntent(text) {
+  return stripPolitePrefix(text).toLowerCase().replace(/[’‘]/g, "'")
+    .replace(/[.!?]+$/g, '').trim().replace(/\s+/g, ' ')
+    .replace(/(?:,? (?:for me(?:,? please)?|please))$/, '');
+}
+
+function openRequest(text, platform) {
+  const open = stripPolitePrefix(text).match(/^(?:open(?:\s+up)?|launch)\s+([\s\S]+)$/i);
+  if (!open) return null;
+  const target = open[1].trim().replace(/[.!?]+$/, '').trim();
+  const withoutCourtesy = target.replace(/(?:,?\s+(?:for me(?:,?\s+please)?|please))$/i, '').trim();
+  for (const candidate of new Set([target, withoutCourtesy])) {
+    const app = candidate.toLowerCase().replace(/\s+/g, ' ');
+    // Match a complete known alias, not the first word of a compound request.
+    const key = app.replace(/^the\s+/, '');
+    const appId = (Object.hasOwn(APPS, key) && APPS[key])
+      || (platform === 'win32' && Object.hasOwn(WINDOWS_APPS, key) && WINDOWS_APPS[key]);
+    if (appId) {
+      return { message: 'I can open ' + candidate + ' after you confirm.', action: { type: 'openApp', app: appId, label: 'Open ' + candidate } };
+    }
+    if (UNSUPPORTED_OPEN.test(app) || EXECUTABLE_NAME.test(candidate)) return { message: OPEN_LIMIT };
+    const url = Object.hasOwn(SITES, app) ? 'https://' + SITES[app]
+      : /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\.[a-z]{2,}(?:\/[^\s]*)?$/i.test(candidate) ? 'https://' + candidate : candidate;
+    if (!/\s/.test(url) && isAllowedHttpsUrl(url)) {
+      return { message: 'I can open that website after you confirm.', action: { type: 'openUrl', url, label: 'Open ' + new URL(url).hostname } };
+    }
+  }
+  if (/^[a-z][a-z0-9+.-]*:/i.test(target)) return { message: OPEN_LIMIT };
+  return null;
 }
 
 function createCommandEngine({ platform = process.platform, now = () => new Date(), saveNote = async () => {}, chat = async () => null, reminders = null, extraCommands = async () => null } = {}) {
   return {
-    async execute(input, source = 'typed') {
+    async execute(input, source = 'typed', options = {}) {
       if (typeof input !== 'string' || !input.trim() || input.length > MAX_COMMAND_LENGTH) {
         return { message: 'Please say a command up to 5,000 characters long.' };
       }
       const original = input.trim();
-      const normalizedOriginal = original.toLowerCase().replace(/[.!?]+$/, '').trim();
-      if (/^(?:(?:hey|hi|hello)(?:\s+there)?|(?:hey|hi|hello)(?:\s*,\s*|\s+)jarvis|jarvis),?$/.test(normalizedOriginal)) {
+      const text = stripJarvisAddress(original);
+      const intent = fastIntent(text);
+      if (!text || GREETING.test(intent)) {
         return { message: "Hey! I'm here. What can I help you with?" };
       }
-      const text = stripJarvisAddress(original);
-      const normalized = text.toLowerCase().replace(/[.!?]+$/, '').trim();
-      if (/^(are you there|can you hear me|you there|are you listening)$/.test(normalized)) return { message: "I’m here. Go ahead." };
-      if (/^(?:thanks|thank you)(?: a lot)?(?:,? jarvis)?$/.test(normalized)) return { message: "You’re welcome." };
-      if (/^(how are you|how's it going|what's up)$/.test(normalized) && source === 'voice') return { message: "I’m good, thanks. What’s on your mind?" };
+      if (/^(are you there|hear me|you there|are you listening)$/.test(intent)) return { message: "I’m here. Go ahead." };
+      if (/^(?:thanks|thank you)(?: a lot)?(?:,? jarvis)?$/.test(intent)) return { message: "You’re welcome." };
+      if (/^(how are you|how's it going|what's up)$/.test(intent) && source === 'voice') return { message: "I’m good, thanks. What’s on your mind?" };
 
-      if (/^(help|what can you do|commands)$/.test(normalized)) {
+      if (/^(help|what can you do|commands)$/.test(intent)) {
         return { message: 'I can tell the time and date, show basic system info, set reminders, save notes, open approved apps or public HTTPS websites with confirmation, search the web with confirmation, copy text with confirmation, and answer questions when a local model is selected.' };
       }
-      if (/^(time|what time is it|tell me the time)$/.test(normalized)) {
-        return { message: `The time is ${now().toLocaleTimeString()}.` };
-      }
-      if (/^(date|what is the date|what day is it)$/.test(normalized)) {
-        return { message: `Today is ${now().toLocaleDateString()}.` };
-      }
-      if (/^(system info|computer info)$/.test(normalized)) {
+      if (TIME_REQUEST.test(intent)) return { message: 'The time is ' + now().toLocaleTimeString() + '.' };
+      if (DATE_REQUEST.test(intent)) return { message: 'Today is ' + now().toLocaleDateString() + '.' };
+      if (/^(?:system info|computer info|show (?:me )?(?:system|computer) info|what operating system (?:is this|am i using))$/.test(intent)) {
         const name = ({ darwin: 'macOS', win32: 'Windows', linux: 'Linux' })[platform] || 'this computer';
-        return { message: `This app is running on ${name}.` };
+        return { message: 'This app is running on ' + name + '.' };
+      }
+      if (/^(?:confirm|approve|cancel|cancel (?:that|the action)|never mind)$/.test(intent)) {
+        return { message: /^(?:confirm|approve)$/.test(intent) ? 'There’s no action waiting for confirmation.' : 'No action is pending.' };
+      }
+      if (UNSUPPORTED_RUN.test(stripPolitePrefix(text))) return { message: 'I can’t run shell commands or scripts.' };
+
+      const opening = openRequest(text, platform);
+      if (opening) return opening;
+
+      const youtube = stripPolitePrefix(text).match(/^search youtube(?: for)?\s+(.+)$/i);
+      if (youtube) {
+        const q = youtube[1].trim().replace(/[.!?]+$/, '').trim();
+        if (!q || q.length > 300) return { message: 'A YouTube search must contain 1–300 characters.' };
+        return { message: 'I can open those results after you confirm.', action: { type: 'openUrl', url: 'https://www.youtube.com/results?' + new URLSearchParams({ search_query: q }), label: 'Search YouTube for “' + q.slice(0, 80) + '”' } };
+      }
+      const search = stripPolitePrefix(text).match(/^(?:search(?: the web)? for|web search)\s+([\s\S]+)$/i);
+      if (search) {
+        const query = search[1].trim().replace(/[.!?]+$/, '').trim();
+        if (!query || query.length > 300) return { message: 'A search must contain 1–300 characters.' };
+        return {
+          message: 'I can open a web search after you confirm.',
+          action: { type: 'openUrl', url: `https://www.google.com/search?q=${encodeURIComponent(query)}`, label: `Search the web for “${query.slice(0, 80)}”` },
+        };
       }
 
       const local = await extraCommands(text);
@@ -139,54 +215,15 @@ function createCommandEngine({ platform = process.platform, now = () => new Date
         return { message: 'I can copy that text after you confirm.', action: { type: 'copy', text: content, label: 'Copy text to clipboard' } };
       }
 
-      const youtube = text.match(/^search youtube(?: for)?\s+(.+)$/i);
-      if (youtube) {
-        const q = youtube[1].trim().replace(/[.!?]+$/, '').trim();
-        if (!q || q.length > 300) return { message: 'A YouTube search must contain 1–300 characters.' };
-        return { message: 'I can open those results after you confirm.', action: { type: 'openUrl', url: 'https://www.youtube.com/results?' + new URLSearchParams({ search_query: q }), label: 'Search YouTube for “' + q.slice(0, 80) + '”' } };
-      }
-      const search = text.match(/^(?:search(?: the web)? for|web search)\s+([\s\S]+)$/i);
-      if (search) {
-        const query = search[1].trim().replace(/[.!?]+$/, '').trim();
-        if (!query || query.length > 300) return { message: 'A search must contain 1–300 characters.' };
-        return {
-          message: 'I can open a web search after you confirm.',
-          action: { type: 'openUrl', url: `https://www.google.com/search?q=${encodeURIComponent(query)}`, label: `Search the web for “${query.slice(0, 80)}”` },
-        };
-      }
-
-      const open = text.match(/^open\s+([\s\S]+)$/i);
-      if (open) {
-        const target = open[1].trim().replace(/[.!?]+$/, '').trim();
-        const app = target.toLowerCase();
-        const apps = {
-          calculator: 'calculator', calc: 'calculator',
-          'text editor': 'textEditor', editor: 'textEditor', notepad: 'textEditor',
-          browser: 'browser',
-          ...(platform === 'win32' ? { chrome: 'chrome', 'google chrome': 'chrome', edge: 'edge', 'microsoft edge': 'edge', paint: 'paint', 'file explorer': 'explorer', explorer: 'explorer', 'task manager': 'taskManager' } : {}),
-        };
-        if (Object.hasOwn(apps, app)) {
-          return { message: `I can open ${target} after you confirm.`, action: { type: 'openApp', app: apps[app], label: `Open ${target}` } };
-        }
-        const sites = { youtube: 'www.youtube.com', gmail: 'mail.google.com', whatsapp: 'web.whatsapp.com', 'whatsapp web': 'web.whatsapp.com', github: 'github.com', google: 'www.google.com', wikipedia: 'www.wikipedia.org', reddit: 'www.reddit.com', instagram: 'www.instagram.com', maps: 'maps.google.com' };
-        const url = Object.hasOwn(sites, app) ? 'https://' + sites[app]
-          : /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\.[a-z]{2,}(?:\/[^\s]*)?$/i.test(target) ? 'https://' + target : target;
-        if (isAllowedHttpsUrl(url)) {
-          return { message: 'I can open that website after you confirm.', action: { type: 'openUrl', url, label: `Open ${new URL(url).hostname}` } };
-        }
-        if (/^[a-z][a-z0-9+.-]*:/i.test(target)) return { message: 'I can only open approved apps or public HTTPS websites.' };
-        // Natural app/site requests are interpreted by the local model below.
-      }
-
       try {
-        const answer = await chat(text, source);
+        const answer = await chat(text, source, options);
         if (typeof answer === 'string' && answer.trim()) return { message: answer.slice(0, 8000) };
         if (answer && typeof answer.message === 'string') return answer;
       } catch (error) {
         const message = typeof error?.message === 'string' ? error.message.trim() : '';
         return { message: message ? message.slice(0, 8000) : 'I could not get a reply from the local model. Check that it is running and selected in settings.' };
       }
-      return { message: 'I can help with time, date, system info, reminders, notes, approved apps, websites, web searches, and copying text. Select a local model to ask other questions.' };
+      return { message: 'I didn’t recognize that command. Say “help” for local commands. Select a local model to ask other questions.' };
     },
   };
 }

@@ -234,6 +234,7 @@ async function desktopMock(page, initial = defaults, installerNameProvided = fal
         window.navigateListener = listener;
         return () => {};
       },
+      onReplyChunk: listener => { window.replyListener = listener; return () => {}; },
       onSpeech: listener => {
         window.speechListener = listener;
         return () => {};
@@ -423,7 +424,7 @@ test('local AI and natural voice settings detect services, save choices, and cle
 });
 
 test('neural audio uses the selected volume and stops without leaving audio resources', async ({ page }) => {
-  await desktopMock(page, { ...defaults, volume: 65 });
+  await desktopMock(page, { ...defaults, volume: 65, speakTypedReplies: true });
   await page.addInitScript(() => {
     window.audioPaused = 0; window.audioRevoked = 0;
     URL.createObjectURL = () => 'blob:voice-test';
@@ -542,7 +543,7 @@ test('first launch offers local setup but does not start it until asked', async 
 });
 
 test('a speech failure leaves the text answer readable', async ({ page }) => {
-  await desktopMock(page, { ...defaults, volume: 80 });
+  await desktopMock(page, { ...defaults, volume: 80, speakTypedReplies: true });
   await page.goto('/');
   await page.evaluate(() => {
     window.jarvis.speak = async () => ({ ok: false, message: 'Kokoro could not speak.' });
@@ -553,4 +554,34 @@ test('a speech failure leaves the text answer readable', async ({ page }) => {
   await page.getByRole('button', { name: 'Send command' }).click();
   await expect(page.getByText('It is 3 PM.')).toBeVisible();
   await expect(page.getByRole('alert')).toHaveText('Kokoro could not speak.');
+});
+
+test('shows streaming text and a private last-request receipt without speaking typed replies by default', async ({ page }) => {
+  await desktopMock(page, { ...defaults, volume: 80 });
+  await page.goto('/');
+  await page.evaluate(() => {
+    window.jarvis.execute = async (_text, _source, id) => {
+      window.replyListener({ clientId: id, message: 'Light scatters' });
+      return new Promise(resolve => { window.finishReply = resolve; });
+    };
+    window.navigateListener('command');
+  });
+  await page.getByRole('textbox', { name: 'Your command' }).fill('Why is the sky blue?');
+  await page.getByRole('button', { name: 'Send command' }).click();
+  await expect(page.locator('.response-stream')).toHaveText('Light scatters');
+  await page.evaluate(() => window.finishReply({ message: 'Light scatters in the atmosphere.', receipt: { route: 'model', elapsedMs: 180, firstMs: 40 } }));
+  await expect(page.getByText('Light scatters in the atmosphere.')).toBeVisible();
+  await page.getByText('Last request', { exact: true }).click();
+  await expect(page.getByText('Local AI', { exact: true })).toBeVisible();
+  await expect(page.getByText('40 ms', { exact: true })).toBeVisible();
+  expect(await page.evaluate(() => window.calls.some(call => call[0] === 'speak'))).toBe(false);
+});
+
+test('jelly has a nonhuman face and exposes its listening state', async ({ page }) => {
+  await desktopMock(page, { ...defaults, micEnabled: true });
+  await page.goto('/');
+  await expect(page.locator('.jelly-face .jelly-eye')).toHaveCount(2);
+  await expect(page.locator('.jelly-face .jelly-mouth')).toHaveCount(1);
+  await expect(page.getByRole('status')).toContainText('I’m listening');
+  await expect(page.locator('.jelly-space')).toHaveClass(/listening/);
 });
