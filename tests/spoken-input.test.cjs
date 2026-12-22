@@ -43,3 +43,12 @@ test('supports older recordings and fails closed on malformed confidence', async
     assert.equal(evaluateSpokenInput({ text: 'confirm', confidence }).kind, 'retry');
   }
 });
+
+test('a saved correction matches exactly and retains ordinary confidence gates', async () => {
+  const { evaluateSpokenInput } = await modulePromise;
+  const mappings = [{ phrase: 'hey travis', target: 'greeting' }, { phrase: 'open my study stuff', target: 'study' }];
+  assert.equal(evaluateSpokenInput({ text: 'Hey Travis!', confidence: 0.56 }, mappings).text, 'Hey JARVIS');
+  assert.equal(evaluateSpokenInput({ text: 'Hey Traviss', confidence: 0.56 }, mappings).kind, 'retry');
+  assert.equal(evaluateSpokenInput({ text: 'Open my study stuff', confidence: 0.70 }, mappings).kind, 'retry');
+  assert.equal(evaluateSpokenInput({ text: 'Open my study stuff', confidence: 0.95 }, mappings).text, 'Start exam prep');
+});

@@ -45,6 +45,11 @@ function createStudyMode({ reminders, now = () => new Date(), canOpenNotes = asy
   }
 
   async function run(command) {
+    if (command === 'routine') {
+      const focusResult = await run('start');
+      const quiz = await run('quiz');
+      return { ...focusResult, message: focusResult.message + ' ' + quiz.message };
+    }
     if (command === 'quiz') {
       quizIndex = 0;
       return question();
@@ -101,7 +106,7 @@ function createStudyMode({ reminders, now = () => new Date(), canOpenNotes = asy
     execute(text) {
       if (typeof text !== 'string') return Promise.resolve(null);
       const normalized = text.trim().toLowerCase().replace(/[.!?]+$/, '').trim().replace(/\s+/g, ' ');
-      const command = commands.get(normalized);
+      const command = /^(?:start|begin) (?:my )?exam prep$/.test(normalized) ? 'routine' : commands.get(normalized);
       if (!command) return Promise.resolve(null);
       const operation = serial.then(() => run(command));
       serial = operation.catch(() => {});

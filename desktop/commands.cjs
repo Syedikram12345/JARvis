@@ -129,6 +129,9 @@ function createCommandEngine({ platform = process.platform, now = () => new Date
       const original = input.trim();
       const text = stripJarvisAddress(original);
       const intent = fastIntent(text);
+      if (/^(?:who (?:made|created|built|developed|programmed) you|who is your creator|who('s| is) behind jarvis)$/.test(intent)) {
+        return { message: 'I’m JARVIS, a Windows assistant created by Syed.' };
+      }
       if (!text || GREETING.test(intent)) {
         return { message: "Hey! I'm here. What can I help you with?" };
       }

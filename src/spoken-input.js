@@ -9,7 +9,9 @@ const UNKNOWN_VOCATIVE = /^(?:hey|hi|hello|yo)[, ]+[\p{L}][\p{L}'’-]{1,35}$/iu
 const SMALL_TALK = /^(?:hey|hi|hello|yo)[, ]+(?:there|everyone|again)$/i;
 const ACTION_START = /^(?:(?:hey|hi|hello|yo)[, ]+)?(?:jarvis[, :]+)?(?:(?:can|could|would|will) you +)?(?:please[, ]+)?(?:confirm|approve|yes|cancel|no|open|launch|search|find|run|execute|copy|send|draft|delete|remind|remember|forget|set a reminder|mute|unmute|stop|start|quit|shutdown|take a note)\b/i;
 
-export function evaluateSpokenInput(event) {
+const TAUGHT = Object.freeze({ greeting: 'Hey JARVIS', time: 'What time is it?', youtube: 'Open YouTube', study: 'Start exam prep' });
+
+export function evaluateSpokenInput(event, aliases = []) {
   const value = typeof event === 'string' ? { text: event } : event;
   const text = typeof value?.text === 'string' ? value.text.trim().replace(/\s+/g, ' ') : '';
   const heard = typeof value?.heard === 'string' ? value.heard.trim().slice(0, 5000) : text.slice(0, 5000);
@@ -26,6 +28,12 @@ export function evaluateSpokenInput(event) {
   }
 
   const phrase = text.replace(/[.!?]+$/g, '').trim();
+  const key = heard.normalize('NFKC').toLowerCase().replace(/[.!?]+$/, '').replace(/\s+/g, ' ').trim();
+  const taught = Array.isArray(aliases) ? aliases.find(alias => alias?.phrase === key && Object.hasOwn(TAUGHT, alias?.target)) : null;
+  const safeStudyAlias = taught?.target === 'study' && /^open my (?:study|exam) (?:stuff|routine|materials)$/.test(key);
+  if (taught && (!ACTION_START.test(phrase) || safeStudyAlias) && (confidence === undefined || confidence >= (['youtube', 'study'].includes(taught.target) ? MIN_ACTION : 0.47))) {
+    return result('accept', TAUGHT[taught.target], 'learned-correction');
+  }
   if (GREETING.test(phrase)) {
     if (confidence !== undefined && confidence < (value.mode === 'command' ? 0.54 : MIN_GREETING)) return result('retry', '', 'low-confidence-greeting');
     return result('accept', 'Hey JARVIS');

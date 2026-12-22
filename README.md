@@ -4,7 +4,7 @@ A small, transparent, jelly-like presence on your Windows desktop. No dashboard,
 
 ## Run it on Windows
 
-**Portable executable:** download `JARVIS-Windows-x64` from a successful **Build Windows companion** workflow run on this repository’s Actions page, extract it, and run `JARVIS-Portable-0.8.0.exe`. No installation is required. Builds are unsigned; verify the source and follow your device’s security policy. An installer is also included for users who prefer it.
+**Portable executable:** download `JARVIS-Windows-x64` from a successful **Build Windows companion** workflow run on this repository’s Actions page, extract it, and run `JARVIS-Portable-0.9.0.exe`. No installation is required. Builds are unsigned; verify the source and follow your device’s security policy. An installer is also included for users who prefer it.
 
 **From source:** install Node.js 22 or newer, download/clone this repository, and double-click `Start-JARVIS.cmd`. On first run it installs the locked npm dependencies, builds the interface, and launches the companion. This requires internet access for the initial dependency installation, but normal voice and basic commands do not.
 
@@ -94,6 +94,18 @@ Use the Windows app’s voice or text box:
 - “Cancel reminder 1.”
 
 Use AM/PM or a full 24-hour time like 19:00. If you omit the day, JARVIS chooses the next occurrence and says the date and time back. Reminders do not require Ollama, Kokoro, or internet. They are saved locally in `reminders.json` in JARVIS’s app-data folder. Keep JARVIS running in the tray for on-time notifications. It checks for missed reminders after the computer wakes or the app is reopened; the app does not wake the computer or run while fully closed. Allow JARVIS notifications in Windows to see alerts.
+
+## First-minute voice check
+
+On first launch or in **Settings → Voice check**, press **Listen for this phrase**, then speak when you see **Listening**. Practice does not run any command or send audio online. JARVIS shows the Windows transcript. When a misheard phrase is safe to save, **Save this correction** associates that exact phrase with the practice command on this PC. Remove corrections in the same panel. This is not voice-model retraining and never bypasses confirmations for actions such as opening YouTube. Use **Test speaker** to check output separately.
+
+Say **“Start exam prep”** to start a 25-minute focus timer and hear the first offline Computer Fundamentals question. If JARVIS notes exist, it asks before opening them. **“Who made you?”** is answered directly: “I’m JARVIS, a Windows assistant created by Syed.”
+
+## Choose web or offline answers
+
+Say **“Look up [question]”** for source excerpts and links, or **“Answer offline: [question]”** to use the local model without a web request. **“Use the web this time”** and **“Stay offline”** choose the route for the next question only. Web lookup is off unless you add a [Tavily Free Plan key](https://docs.tavily.com/sdk/javascript/quick-start) and opt in. Search sends the query text to Tavily, not audio; free usage limits apply. You can explicitly save a default for typed questions in Settings. Voice does not automatically inherit the typed web preference.
+
+**Why this answer?** explains whether the app used an offline command, an unchecked model answer, or web results. JARVIS shows source cards and does not treat search results or a model opinion as a certainty score. Mark a reply helpful, wrong or misheard, and edit and retry if necessary; feedback doesn't train or persist anything by itself.
 
 ## Speech recognition and optional online Talk once
 

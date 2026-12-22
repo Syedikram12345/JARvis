@@ -17,7 +17,7 @@ test('offline settings default to no hosted model or API key and validate every 
   assert.deepEqual(DEFAULT_SETTINGS, {
     color: '#9c92ff', voice: '', speechEngine: 'windows', neuralVoice: 'af_heart', rate: 0, volume: 80, alwaysOnTop: true,
     model: '', allowApps: true, allowWeb: true, allowClipboard: true, allowNotes: true,
-    preferredName: 'Boss', onboardingComplete: false, micEnabled: true, launchAtLogin: false, bargeIn: true, manageLocalServices: false, speakTypedReplies: false, speechCulture: '', onlineSpeech: false, searchFolders: [],
+    preferredName: 'Boss', onboardingComplete: false, micEnabled: true, launchAtLogin: false, bargeIn: true, manageLocalServices: false, speakTypedReplies: false, speechCulture: '', onlineSpeech: false, voiceAliases: [], voiceCheckDone: false, webLookup: false, defaultAnswerRoute: 'offline', searchFolders: [],
   });
   assert.deepEqual(validateSettings({ color: '#12abEF', model: 'llama3.2:latest', allowApps: false }), {
     ...DEFAULT_SETTINGS, color: '#12abEF', model: 'llama3.2:latest', allowApps: false,
@@ -348,4 +348,11 @@ test('routes browser aliases, bare domains, and known Windows apps without an AI
   assert.match(draft.message, /send it yourself/);
   assert.equal(buildAppCommand('win32', 'chrome', undefined, 'C:\\Program Files').file, 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe');
   assert.throws(() => buildAppCommand('win32', 'chrome', undefined, 'relative'), /install path/);
+});
+
+test('credits Syed directly without asking the conversation model', async () => {
+  const engine = createCommandEngine({ chat: () => assert.fail('identity used the model') });
+  for (const phrase of ['Who made you?', 'Jarvis, who created you?', 'Who built you?']) {
+    assert.equal((await engine.execute(phrase, 'voice')).message, 'I’m JARVIS, a Windows assistant created by Syed.');
+  }
 });

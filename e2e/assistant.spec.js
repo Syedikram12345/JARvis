@@ -213,6 +213,24 @@ async function desktopMock(page, initial = defaults, installerNameProvided = fal
           voices: []
         };
       },
+      ...(initial.voiceCheckFeature ? {
+        onVoiceCheckProgress: fn => { window.voiceCheckProgress = fn; return () => {}; },
+        startVoiceCheck: async (target, id) => {
+          window.calls.push(['voice check', target]);
+          window.voiceCheckProgress({ id, state: 'listening' });
+          return { id, target, heard: 'Hey Travis', matched: false, canSave: true };
+        },
+        saveVoiceCorrection: async () => {
+          settings = { ...settings, voiceAliases: [{ phrase: 'hey travis', target: 'greeting' }] };
+          return { settings, voices: [] };
+        },
+        removeVoiceCorrection: async () => {
+          settings = { ...settings, voiceAliases: [] };
+          return { settings, voices: [] };
+        },
+        markVoiceCheckDone: async () => ({ settings: { ...settings, voiceCheckDone: true }, voices: [] }),
+        cancelVoiceCheck: async () => {},
+      } : {}),
       ...(initial.setupFeature ? {
         localSetupStatus: async () => localSetup,
         startLocalSetup: async () => {
@@ -612,4 +630,56 @@ test('a recognized JARVIS greeting uses canonical text and does not show a Think
   await expect.poll(() => page.evaluate(() => window.calls.some(c => c[0] === 'execute' && c[1] === 'Hey JARVIS'))).toBe(true);
   await expect(page.getByRole('status')).not.toContainText('Thinking');
   await page.evaluate(() => window.finishSpeechTest({ message: 'I’m here.', receipt: { route: 'local', elapsedMs: 4 } }));
+});
+
+test('first-run voice practice shows misheard text, saves explicitly, and does not execute practice', async ({ page }) => {
+  await desktopMock(page, { ...defaults, onboardingComplete: false, voiceCheckFeature: true });
+  await page.goto('/');
+  const voiceCheck = page.getByRole('region', { name: 'Voice check' });
+  await expect(voiceCheck).toBeVisible();
+  await voiceCheck.getByRole('button', { name: 'Listen for this phrase' }).click();
+  await expect(voiceCheck.getByText('“Hey Travis”')).toBeVisible();
+  expect(await page.evaluate(() => window.calls.some(call => call[0] === 'execute'))).toBe(false);
+  await voiceCheck.getByRole('button', { name: 'Save this correction' }).click();
+  await expect(voiceCheck.getByText('Correction saved on this PC.')).toBeVisible();
+  await voiceCheck.getByText('Saved speech corrections').click();
+  await voiceCheck.getByRole('button', { name: 'Remove correction hey travis' }).click();
+  await expect(voiceCheck.getByText('Correction removed.')).toBeVisible();
+});
+
+test('uses the web once, exposes source evidence, and chooses offline on the following requested turn', async ({ page }) => {
+  await desktopMock(page);
+  await page.goto('/');
+  await page.evaluate(() => {
+    window.jarvis.execute = async text => {
+      window.calls.push(['execute', text]);
+      if (text.startsWith('Look up ')) return {
+        message: 'A source reported the change.', evidence: 'web-results', checkedAt: '2026-12-22T10:00:00Z',
+        sources: [{ title: 'Official release note', url: 'https://example.com/release', snippet: 'The release was announced.' }],
+        receipt: { route: 'web', elapsedMs: 100, firstMs: null }
+      };
+      return { message: 'I don’t know.', evidence: 'local-unverified', receipt: { route: 'model', elapsedMs: 100, firstMs: 15 } };
+    };
+    window.navigateListener('command');
+  });
+  const entry = page.getByRole('textbox', { name: 'Your command' });
+  const send = page.getByRole('button', { name: 'Send command' });
+  await entry.fill('Use the web this time');
+  await send.click();
+  await expect(page.getByText('Next question: web lookup.')).toBeVisible();
+  await entry.fill('What changed?');
+  await send.click();
+  await expect(page.getByText('1. Official release note')).toBeVisible();
+  await page.getByText('Why this answer?', { exact: true }).click();
+  await expect(page.getByText(/not a guarantee/)).toBeVisible();
+  expect(await page.evaluate(() => window.calls.some(c => c[0] === 'execute' && c[1] === 'Look up What changed?'))).toBe(true);
+  await expect(page.getByText('Next question: web lookup.')).toHaveCount(0);
+
+  await entry.fill('Stay offline');
+  await send.click();
+  await expect(page.getByText('Next question: offline only.')).toBeVisible();
+  await entry.fill('Why did it change?');
+  await send.click();
+  await expect(page.getByText('I don’t know.', { exact: true })).toBeVisible();
+  expect(await page.evaluate(() => window.calls.some(c => c[0] === 'execute' && c[1] === 'Answer offline: Why did it change?'))).toBe(true);
 });

@@ -301,3 +301,19 @@ ol { padding-left: 18px; line-height: 1.7; }
 }
 .muted .jelly-eye::after { display: none; }
 .speech-retry, .speech-check { margin-block: 8px; color: #c5d5ec; overflow-wrap: anywhere; }
+
+.voice-check { border: 1px solid #a5cff035; border-radius: 14px; padding: 11px 13px !important; background: #15233b70; margin: 10px 0; }
+.voice-check h3 { margin-top: 0; }
+.voice-check .voice-check-prompt { font-size: 15px; color: #e8f7ff; margin: 5px 0 8px; }
+.voice-check .field-hint { margin-block: 4px; }
+.voice-check-result { margin-top: 10px; border-left: 2px solid #98e3dc; padding: 5px 9px; color: #d4e8f4; }
+.voice-check-result p { margin: 4px 0; white-space: pre-wrap; }
+.voice-check-rule { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+.voice-check .panel-link { margin-top: 8px; }
+
+.web-sources { display: grid; gap: 6px; margin-block: 8px; }
+.web-source { border: 1px solid #b9d5ff2e; border-radius: 10px; padding: 8px; overflow-wrap: anywhere; }
+.web-source strong { color: #e0edff; font-size: .8rem; }
+.web-source .field-hint { margin-block: 3px; }
+.answer-evidence .request-receipt { margin: 7px 0; }
+.answer-feedback .ai-actions { margin-top: 0; }

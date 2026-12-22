@@ -13,8 +13,20 @@ const {
   speechExecutablePath: getSpeechExecutablePath,
 } = require('./backend.cjs');
 
+const { createWebLookup, parseWebLookup } = require('./web-lookup.cjs');
+const webLookup = createWebLookup();
+const { createVoiceCheck } = require('./voice-check.cjs');
 const { createOnlineTranscriber } = require('./online-transcribe.cjs');
 const onlineTranscriber = createOnlineTranscriber();
+const coachingQueue = createSerialQueue();
+const voiceCheck = createVoiceCheck({
+  launch: () => spawn(speechExecutablePath(), speechArgs('listen'), {
+    env: recognizerEnv(), windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'],
+  }),
+  prepare: () => stopVoiceAndDrag(),
+  readEvent: makeSpeechEvent,
+  emit: progress => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('jarvis:voice-check-progress', progress); },
+});
 let onlineArmedUntil = 0;
 const { createLocalRuntime } = require('./local-runtime.cjs');
 const { prepareOllama, findOllamaExecutable } = require('./ollama-setup.cjs');
@@ -289,6 +301,7 @@ function saveSettings(partial) {
     }
     if (next.model !== settings.model || next.preferredName !== settings.preferredName) conversation.clear();
     if (next.speechCulture !== settings.speechCulture) { stopListening(); stopInterruptListener(); }
+    if (!next.webLookup || !next.allowWeb) webLookup.cancel();
     if (!next.onlineSpeech && settings.onlineSpeech) { onlineArmedUntil = 0; onlineTranscriber.cancel(); }
     settings = next;
     if (!next.micEnabled) { oneShotAllowedUntil = 0; stopListening(); stopInterruptListener(); }
@@ -301,6 +314,54 @@ function saveSettings(partial) {
     if (startServices && !setupController) void startConfiguredServices();
     return getStatus();
   });
+}
+
+function webKeyPath() { return path.join(app.getPath('userData'), 'web-lookup.key'); }
+
+async function webLookupStatus() {
+  const available = process.platform === 'win32' && safeStorage.isEncryptionAvailable();
+  let configured = false;
+  if (available) {
+    try { configured = (await fs.stat(webKeyPath())).isFile(); } catch {}
+  }
+  return { available, configured };
+}
+
+async function saveWebLookupKey(value) {
+  if (typeof value !== 'string' || !/^tvly-[A-Za-z0-9_-]{12,180}$/.test(value.trim())) throw new Error('Enter a Tavily Free Plan API key.');
+  if (!(await webLookupStatus()).available) throw new Error('Secure Windows key storage is not available.');
+  await atomicWrite(webKeyPath(), safeStorage.encryptString(value.trim()));
+  return webLookupStatus();
+}
+
+async function removeWebLookupKey() {
+  webLookup.cancel();
+  await saveSettings({ webLookup: false, defaultAnswerRoute: 'offline' });
+  await fs.rm(webKeyPath(), { force: true });
+  return webLookupStatus();
+}
+
+async function performWebLookup(query) {
+  if (!settings.allowWeb) return { message: 'Web access is off. I didn’t search.', evidence: 'web-unverified' };
+  if (!settings.webLookup) return { message: 'Web lookup is off. Enable it in Settings, or say “answer offline” followed by your question.', evidence: 'web-unverified' };
+  let key;
+  try {
+    if (!safeStorage.isEncryptionAvailable()) throw new Error('Unavailable');
+    key = safeStorage.decryptString(await fs.readFile(webKeyPath()));
+  } catch { return { message: 'I couldn’t search. Add a Tavily Free Plan key in Web lookup settings.', evidence: 'web-unverified' }; }
+  try {
+    const sources = await webLookup.search({ key, query });
+    if (!sources.length) return { message: 'I didn’t find a source that answered that. I don’t know.', evidence: 'web-unverified' };
+    const top = sources[0];
+    const site = new URL(top.url).hostname.replace(/^www\./, '');
+    const excerpt = top.snippet?.trim().slice(0, 240);
+    return {
+      message: excerpt ? 'The top result from ' + site + ' says: ' + excerpt : 'I found ' + sources.length + ' web results. I don’t have enough information to confirm an answer.',
+      sources, evidence: 'web-results', checkedAt: new Date().toISOString(),
+    };
+  } catch (error) {
+    return { message: error.message || 'I couldn’t complete the search. I don’t know the answer.', evidence: 'web-unverified' };
+  }
 }
 
 function onlineKeyPath() {
@@ -477,6 +538,10 @@ function initializeEngine() {
     reminders: reminderStore, saveNote,
     extraCommands: async text => await memory.execute(text) || await study.execute(text) || await fileFinder.execute(text),
     chat: (text, source, options) => {
+      if (source === 'typed' && settings.defaultAnswerRoute === 'web' && settings.webLookup) {
+        options?.onWebStart?.();
+        return performWebLookup(text);
+      }
       options?.onModelStart?.();
       return conversation.chat(text, { ...settings }, source, { plain: true, onChunk: options?.onChunk });
     } });
@@ -561,6 +626,7 @@ async function checkReminders() {
 }
 
 function invalidateReply() {
+  webLookup.cancel();
   replyGeneration++;
   conversation.cancel();
   conversation.recordOutcome('The proposed action was canceled.');
@@ -575,6 +641,7 @@ async function execute(text, source, clientId) {
   let routed = 'local', first = null, lastEmit = 0;
   const options = {
     onModelStart: () => { routed = 'model'; },
+    onWebStart: () => { routed = 'web'; },
     onChunk: message => {
       const now = performance.now();
       if (first === null) first = now;
@@ -583,7 +650,25 @@ async function execute(text, source, clientId) {
       mainWindow.webContents.send('jarvis:reply-chunk', { clientId, message });
     },
   };
-  const answer = await engine.execute(text, source === 'voice' ? 'voice' : 'typed', options);
+  const channel = source === 'voice' ? 'voice' : 'typed';
+  const explicit = typeof text === 'string' ? text.trim().replace(/^(?:(?:hey|hi|hello)[, ]+)?jarvis[,: ]+/i, '') : '';
+  const offline = explicit.match(/^answer (?:offline|locally|without (?:the )?web)\s*[:,-]?\s+(\S[\s\S]*)$/i)?.[1];
+  const webQuery = parseWebLookup(explicit);
+  let answer;
+  if (webQuery) {
+    routed = 'web';
+    answer = await performWebLookup(webQuery);
+  } else if (offline) {
+    routed = 'model';
+    try {
+      answer = await conversation.chat(offline, { ...settings }, channel, { plain: true, onChunk: options.onChunk });
+    } catch {
+      answer = { message: 'I couldn’t get a reliable local answer. I don’t know.', evidence: 'local-unverified' };
+    }
+  } else {
+    answer = await engine.execute(text, channel, options);
+  }
+  if (routed === 'model' && !answer.evidence) answer.evidence = 'local-unverified';
   const result = {
     ...answer,
     receipt: { route: routed, elapsedMs: Math.round(performance.now() - started), firstMs: first === null ? null : Math.round(first - started) },
@@ -659,6 +744,7 @@ function stopListening() {
 }
 
 function stopVoiceAndDrag() {
+  voiceCheck.cancel();
   oneShotAllowedUntil = 0;
   onlineArmedUntil = 0; onlineTranscriber.cancel();
   stopInterruptListener();
@@ -669,6 +755,7 @@ function stopVoiceAndDrag() {
 }
 
 function startListening(mode) {
+  voiceCheck.cancel();
   const once = mode === 'once' && oneShotAllowedUntil > Date.now();
   if (!settings.onboardingComplete || (!settings.micEnabled && !once)) return Promise.reject(new Error('The microphone is muted. Unmute it first.'));
   if (once) oneShotAllowedUntil = 0;
@@ -1038,9 +1125,23 @@ function registerIpc() {
   trustedHandler('jarvis:get-status', getStatus);
   trustedHandler('jarvis:save-settings', patch => {
     if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw new Error('Settings must be an object.');
-    const { searchFolders, ...safePatch } = patch;
+    const { searchFolders, voiceAliases, voiceCheckDone, ...safePatch } = patch;
     return saveSettings(safePatch);
   });
+  trustedHandler('jarvis:voice-check-start', (target, id) => {
+    if (process.platform !== 'win32') throw new Error('Voice check is available on Windows.');
+    return voiceCheck.start(target, id);
+  });
+  trustedHandler('jarvis:voice-check-cancel', () => { voiceCheck.cancel(); return { ok: true }; });
+  trustedHandler('jarvis:voice-check-save', id => coachingQueue.run(async () => {
+    const correction = voiceCheck.claim(id);
+    const aliases = settings.voiceAliases.filter(item => item.phrase !== correction.phrase);
+    if (aliases.length >= 12) throw new Error('Remove a saved correction before adding another.');
+    return saveSettings({ voiceAliases: [...aliases, correction] });
+  }));
+  trustedHandler('jarvis:voice-check-remove', phrase => coachingQueue.run(() =>
+    saveSettings({ voiceAliases: settings.voiceAliases.filter(item => item.phrase !== phrase) })));
+  trustedHandler('jarvis:voice-check-done', () => saveSettings({ voiceCheckDone: true }));
   trustedHandler('jarvis:add-search-folder', addSearchFolder);
   trustedHandler('jarvis:remove-search-folder', removeSearchFolder);
   trustedHandler('jarvis:execute', execute);
@@ -1060,6 +1161,9 @@ function registerIpc() {
   });
   trustedHandler('jarvis:ai-status', getAIStatus);
   trustedHandler('jarvis:local-setup-status', localSetupStatus);
+  trustedHandler('jarvis:web-lookup-status', webLookupStatus);
+  trustedHandler('jarvis:save-web-lookup-key', saveWebLookupKey);
+  trustedHandler('jarvis:remove-web-lookup-key', removeWebLookupKey);
   trustedHandler('jarvis:online-status', onlineStatus);
   trustedHandler('jarvis:save-online-key', saveOnlineKey);
   trustedHandler('jarvis:remove-online-key', removeOnlineKey);

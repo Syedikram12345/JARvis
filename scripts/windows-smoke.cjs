@@ -34,6 +34,14 @@ async function main() {
     await page.waitForFunction(() => Boolean(window.jarvis));
     const status = await page.evaluate(() => window.jarvis.getStatus());
     assert.equal(status.desktop, true);
+    assert.deepEqual(status.settings.voiceAliases, []);
+    assert.equal(status.settings.voiceCheckDone, false);
+    const refusedVoiceCheck = await page.evaluate(async () => {
+      try { await window.jarvis.startVoiceCheck('not-a-phrase', 1); return false; }
+      catch (error) { return /voice-check phrase/.test(error.message); }
+    });
+    assert.equal(refusedVoiceCheck, true);
+
     const localSetup = await page.evaluate(() => window.jarvis.localSetupStatus());
     assert.equal(localSetup.available, true);
     assert.equal(localSetup.state, 'idle', 'Opening JARVIS must not start downloads by default');

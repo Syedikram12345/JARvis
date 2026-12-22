@@ -1,9 +1,11 @@
 'use strict';
 
+const { sanitizeAliases } = require('./voice-check.cjs');
+
 const DEFAULT_SETTINGS = Object.freeze({
   color: '#9c92ff', voice: '', speechEngine: 'windows', neuralVoice: 'af_heart', rate: 0, volume: 80, alwaysOnTop: true,
   model: '', allowApps: true, allowWeb: true, allowClipboard: true,
-  allowNotes: true, preferredName: 'Boss', onboardingComplete: false, micEnabled: true, launchAtLogin: false, bargeIn: true, manageLocalServices: false, speakTypedReplies: false, speechCulture: '', onlineSpeech: false, searchFolders: Object.freeze([]),
+  allowNotes: true, preferredName: 'Boss', onboardingComplete: false, micEnabled: true, launchAtLogin: false, bargeIn: true, manageLocalServices: false, speakTypedReplies: false, speechCulture: '', onlineSpeech: false, voiceAliases: Object.freeze([]), voiceCheckDone: false, webLookup: false, defaultAnswerRoute: 'offline', searchFolders: Object.freeze([]),
 });
 const path = require('node:path');
 const { fileURLToPath } = require('node:url');
@@ -64,6 +66,11 @@ function validateSettings(partial, current = DEFAULT_SETTINGS) {
       if (typeof value !== 'string' || value.trim().length < 1 || value.trim().length > 40 || /[\x00-\x1f\x7f]/.test(value)) throw new Error('Name must be 1–40 characters without control characters.');
       next[key] = value.trim();
       continue;
+    } else if (key === 'voiceAliases') {
+      next[key] = sanitizeAliases(value);
+      continue;
+    } else if (key === 'defaultAnswerRoute') {
+      if (!['offline', 'web'].includes(value)) throw new Error('Answer preference is invalid.');
     } else if (key === 'speechCulture') {
       if (typeof value !== 'string' || (value && !/^[a-z]{2,3}(?:-[a-z0-9]{2,8}){1,2}$/i.test(value))) throw new Error('Speech language is invalid.');
     } else if (key === 'searchFolders') {

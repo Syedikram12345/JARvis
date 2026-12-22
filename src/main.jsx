@@ -4,9 +4,11 @@ import { ArrowRight, Check, ChevronLeft, Command, Mic, Power, Settings, Shield, 
 import { useVoice } from './voice';
 import { evaluateSpokenInput } from './spoken-input';
 import { captureOnlineClip } from './online-clip';
+import VoiceCheck from './voice-check';
+import { AnswerEvidence, WebLookupSettings } from './answer-evidence';
 import './styles.css';
 const desktop = Boolean(window.jarvis);
-const defaults = { color: '#9c92ff', voice: '', rate: 0, volume: 80, alwaysOnTop: true, model: '', speechEngine: 'windows', neuralVoice: 'af_heart', allowApps: true, allowWeb: true, allowClipboard: true, allowNotes: true, preferredName: 'Boss', onboardingComplete: false, micEnabled: true, speakTypedReplies: false, speechCulture: '', onlineSpeech: false, launchAtLogin: false, bargeIn: true, searchFolders: [] };
+const defaults = { color: '#9c92ff', voice: '', rate: 0, volume: 80, alwaysOnTop: true, model: '', speechEngine: 'windows', neuralVoice: 'af_heart', allowApps: true, allowWeb: true, allowClipboard: true, allowNotes: true, preferredName: 'Boss', onboardingComplete: false, micEnabled: true, speakTypedReplies: false, speechCulture: '', onlineSpeech: false, voiceAliases: [], voiceCheckDone: false, webLookup: false, defaultAnswerRoute: 'offline', launchAtLogin: false, bargeIn: true, searchFolders: [] };
 const colors = [
   { name: 'Iris', value: '#9c92ff' }, { name: 'Glacier', value: '#72cbe8' },
   { name: 'Jade', value: '#7bd9b1' }, { name: 'Rose', value: '#ed9eb8' }, { name: 'Amber', value: '#e8bc7c' }
@@ -39,6 +41,10 @@ function App() {
   const [message, setMessage] = useState('');
   const [streamText, setStreamText] = useState('');
   const [receipt, setReceipt] = useState(null);
+  const [evidence, setEvidence] = useState(null);
+  const [rating, setRating] = useState('');
+  const [nextAnswer, setNextAnswer] = useState('');
+  const lastInput = useRef('');
   const [retryNotice, setRetryNotice] = useState('');
   const [onlinePhase, setOnlinePhase] = useState('');
   const onlineControl = useRef(null);
@@ -101,6 +107,7 @@ function App() {
     if (busyRef.current) return;
     busyRef.current = true; setBusy(true); setError('');
     try {
+      if (desktop) await window.jarvis.cancelVoiceCheck?.();
       const chosen = preferredName.trim() || 'Boss';
       const next = await persist({ preferredName: chosen, onboardingComplete: true, ...(desktop ? { micEnabled } : {}) });
       setName(chosen); setPanel('none');
@@ -253,7 +260,7 @@ function App() {
   }
   async function handleSpeech(event, online = false) {
     if (busyRef.current) return;
-    const decision = evaluateSpokenInput(event);
+    const decision = evaluateSpokenInput(event, live.current.settings.voiceAliases);
     if (decision.kind === 'ignore' && !online) return;
     const cloudApproval = online && /^(?:yes|approve|confirm)[.!?]*$/i.test(decision.text);
     if (decision.kind !== 'accept' || cloudApproval) {
@@ -274,6 +281,20 @@ function App() {
     const text = raw.trim();
     if (!text || busyRef.current) return;
     const command = text.replace(/[.!?]+$/, '').toLowerCase().replace(/^(?:(?:hey|hi|hello)[, ]+)?jarvis\b[, ]*(?:please\s+)?/i, '').trim();
+    const requestedRoute = /^(?:use the web this time|look it up this time)$/.test(command) ? 'web'
+      : /^(?:stay offline|answer offline|local answer this time)$/.test(command) ? 'offline' : '';
+    if (requestedRoute) {
+      const notice = requestedRoute === 'web' ? 'I’ll look up your next question.' : 'I’ll answer your next question offline.';
+      setNextAnswer(requestedRoute);
+      setMessage(notice);
+      setInput(''); setEvidence(null); setReceipt(null); setRating('');
+      if (source === 'voice') {
+        await voice.pause();
+        await voice.speak(notice);
+        voice.resume();
+      }
+      return;
+    }
     const speakThis = source === 'voice' || live.current.settings.speakTypedReplies === true;
     const showReply = recognition?.online || source !== 'voice' || (desktop && live.current.settings.micEnabled === false) || ['command', 'response'].includes(live.current.panel);
     if (['stop', 'stop talking'].includes(command)) {
@@ -294,6 +315,14 @@ function App() {
     }
     if (command === 'open settings') return openPanel('settings');
     const id = ++requestId.current;
+    const isApproval = confirmation && ['confirm', 'yes', 'approve', 'cancel', 'no'].includes(command);
+    const explicitRoute = /^(?:answer (?:offline|locally|without (?:the )?web)|look (?:it )?up|look on the web for)\b/i.test(command);
+    const knownCommand = /^(?:open|launch|search|find|copy|draft|remind|remember|recall|forget|start|stop|list|who made you|who created you|what time is it|what is the date|show me)\b/i.test(command) || /^(?:hey|hi|hello|jarvis|thanks|thank you|are you there|how are you)$/.test(command);
+    const outgoing = !isApproval && !explicitRoute && !knownCommand && command && nextAnswer
+      ? nextAnswer === 'web' ? 'Look up ' + text : 'Answer offline: ' + text : text;
+    if (outgoing !== text) setNextAnswer('');
+    lastInput.current = recognition?.heard || text;
+    setEvidence(null); setRating('');
     setError(''); setVoiceError(''); setMessage(''); setStreamText(''); setReceipt(null); setRetryNotice('');
     streamTarget.current = showReply ? id : null;
     busyRef.current = true; setBusy(true); setInput('');
@@ -303,12 +332,14 @@ function App() {
       if (desktop) {
         if (confirmation && ['confirm', 'yes', 'approve'].includes(command)) result = await window.jarvis.confirm(confirmation.id);
         else if (confirmation && ['cancel', 'no'].includes(command)) result = await window.jarvis.cancel(confirmation.id);
-        else result = await window.jarvis.execute(text, source, id);
+        else result = await window.jarvis.execute(outgoing, source, id);
       } else if (/\b(time|date)\b/.test(command)) result = { message: new Date().toLocaleString(undefined, { dateStyle: 'full', timeStyle: 'short' }) };
       else result = { message: 'This is a visual preview. Run the Windows companion for local voice and computer commands. Nothing was changed on your computer.' };
       if (id !== requestId.current) return;
       streamTarget.current = null;
       setStreamText(''); setMessage(result.message); setConfirmation(result.confirmation || null);
+      if (result.evidence) setEvidence({ type: result.evidence, sources: result.sources || [], checkedAt: result.checkedAt });
+      else if (result.receipt?.route === 'local') setEvidence({ type: 'offline-command', sources: [] });
       if (result.receipt) setReceipt({
         ...result.receipt, source, input: (recognition?.heard || text).slice(0, 260),
         interpreted: recognition?.heard && recognition.heard !== text ? text : '',
@@ -319,6 +350,12 @@ function App() {
       if (speakThis) await voice.speak(spoken);
     } catch (e) { if (id === requestId.current) { const failure = e.message || 'That request could not be completed.'; setError(failure); if (showReply) setPanel('response'); else await voice.speak(failure); } }
     finally { if (id === requestId.current) { streamTarget.current = null; setStreamText(''); busyRef.current = false; setBusy(false); voice.resume(); } }
+  }
+  async function correctRequest() {
+    const heard = (busyRef.current ? lastInput.current : receipt?.input) || lastInput.current || '';
+    await openPanel('command');
+    setInput(heard);
+    setRating('misheard');
   }
   function showMenu(e) {
     e.preventDefault();
@@ -357,6 +394,9 @@ function App() {
     return () => { window.removeEventListener('blur', stop); if (desktop) window.jarvis.endDrag().catch(() => {}); };
   }, []);
   const voices = desktop ? status.voices || [] : browserVoices;
+  function applyStatus(next) {
+    if (next?.settings) { setSettings(next.settings); setStatus(next); }
+  }
   async function refreshLocalSettings(forceSpeech = false) {
     if (desktop) {
       const next = await window.jarvis.getStatus(forceSpeech === true);
@@ -392,6 +432,7 @@ function App() {
       <h1>Hello, Boss.</h1><p>I’m JARVIS. What should I call you?</p>
       <form onSubmit={e => { e.preventDefault(); welcome(name, welcomeMic); }}><label className="field-label" htmlFor="welcome-name">Your name or nickname</label><input id="welcome-name" autoFocus maxLength={40} value={name} onChange={e => setName(e.target.value)} placeholder="Boss" /><button className="primary-button" disabled={busy}>Make yourself at home <ArrowRight size={16} /></button></form>
       {desktop && <label className="field-hint"><input type="checkbox" checked={welcomeMic} onChange={e => setWelcomeMic(e.target.checked)} disabled={busy} /> Keep the microphone on while JARVIS is running</label>}
+      {desktop && <VoiceCheck compact settings={settings} applyStatus={applyStatus} playSample={() => voice.speak('I’m JARVIS. Your speaker is working.')} />}
       {desktop && <LocalSetup compact onReady={refreshLocalSettings} />}
       {error && <p role="alert">{error}</p>}<div className="welcome-hints"><span>Click to talk</span><span>Drag to move</span><span>Right-click for more</span></div>
       <small>{desktop ? 'Free, local voice. You can mute the mic at any time from the right-click or tray menu.' : 'Visual preview. Windows voice and desktop actions need the Windows download.'}</small>
@@ -404,10 +445,21 @@ function App() {
         <dt>{receipt.source === 'voice' ? 'Heard' : 'Typed'}</dt><dd>{receipt.input}</dd>
         {receipt.interpreted && <><dt>Interpreted as</dt><dd>{receipt.interpreted}</dd></>}
         <dt>Recognized by</dt><dd>{receipt.source === 'typed' ? 'Keyboard' : receipt.online ? 'Online Whisper' : 'Windows speech'}</dd>
-        <dt>Handled by</dt><dd>{receipt.route === 'retry' ? 'Asked to retry; not sent to AI' : receipt.route === 'model' ? 'Local AI' : 'Offline command'}</dd>
+        <dt>Handled by</dt><dd>{receipt.route === 'retry' ? 'Asked to retry; not sent to AI' : receipt.route === 'web' ? 'Web lookup' : receipt.route === 'model' ? 'Local AI' : 'Offline command'}</dd>
         {receipt.firstMs != null && <><dt>First text</dt><dd>{receipt.firstMs} ms</dd></>}
         {receipt.elapsedMs != null && <><dt>Answer ready</dt><dd>{receipt.elapsedMs} ms</dd></>}
       </dl></details>}
+      {evidence && <AnswerEvidence evidence={evidence} onOpen={url => submit('Open ' + url)} />}
+      {receipt && <details className="request-receipt answer-feedback"><summary>Feedback</summary>
+        <div className="ai-actions">
+          <button className="outline-button" onClick={() => setRating('helpful')}>Helpful</button>
+          <button className="outline-button" onClick={() => setRating('wrong')}>Wrong answer</button>
+          {receipt.source === 'voice' && <button className="outline-button" onClick={correctRequest}>Heard me wrong</button>}
+        </div>
+        {rating && <p className="field-hint">{rating === 'helpful' ? 'Marked helpful for this reply.' : rating === 'wrong' ? 'Marked wrong. You can ask a more specific question or look it up.' : 'Edit what JARVIS heard and send it again. No rule was saved.'}</p>}
+      </details>}
+      {busy && lastInput.current && <button className="panel-link" onClick={correctRequest}>Stop and correct</button>}
+      {nextAnswer && <p className="field-hint">Next question: {nextAnswer === 'web' ? 'web lookup' : 'offline only'}.</p>}
       {voiceError && <p className="field-hint" role="alert">{voiceError}</p>}
       {(error || voiceError) && <button className="panel-link" onClick={() => openPanel('settings')}>{voiceError ? 'Check voice settings' : 'Check microphone settings'} <ArrowRight size={14} /></button>}
       {confirmation && <div className="confirmation"><p>{confirmation.label}</p><button disabled={busy} onClick={() => submit('confirm')}>Confirm</button><button disabled={busy} onClick={() => submit('cancel')}>Cancel</button></div>}</div>
@@ -434,6 +486,8 @@ function App() {
             <span>{folder}</span> <button className="outline-button" disabled={folderBusy} aria-label={'Remove ' + folder} onClick={() => changeFolders(folder)}>Remove</button>
           </div>)}
         </section>}
+        {desktop && <VoiceCheck settings={settings} applyStatus={applyStatus} playSample={() => voice.speak('I’m JARVIS. Your speaker is working.')} />}
+        {desktop && <WebLookupSettings settings={settings} update={update} refresh={refreshLocalSettings} />}
         {desktop && <SpeechSettings settings={settings} status={status} update={update} refresh={refreshLocalSettings} />}
         {desktop && <LocalSetup onReady={refreshLocalSettings} autoStart={settings.manageLocalServices === true}
           onAutoStart={value => update({ manageLocalServices: value })} />}
