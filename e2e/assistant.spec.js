@@ -741,7 +741,7 @@ test('online conversation repeats clips only between replies and stops on a spok
   expect(await page.evaluate(() => window.captures)).toBe(1);
   await page.evaluate(() => window.finishOnlineGreeting());
   await expect(page.getByText('Opened the website.', { exact: true })).toBeVisible();
-  await expect(page.getByRole('status')).toContainText('Microphone muted');
+  await expect(page.locator('.jelly-button [role=status]')).toContainText('Microphone muted');
   const calls = await page.evaluate(() => window.calls);
   expect(calls).toContainEqual(['execute', 'Hey JARVIS']);
   expect(calls).toContainEqual(['execute', 'Open YouTube']);
