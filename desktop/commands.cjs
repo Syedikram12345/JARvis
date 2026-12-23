@@ -77,6 +77,22 @@ const SITES = Object.freeze({
   google: 'www.google.com', wikipedia: 'www.wikipedia.org', reddit: 'www.reddit.com',
   instagram: 'www.instagram.com', maps: 'maps.google.com', 'google maps': 'maps.google.com',
 });
+// Only action identities minted by a complete deterministic local launcher command
+// can skip confirmation. Model output and other callers cannot copy this approval.
+const quickLaunches = new WeakSet();
+const QUICK_SITE_HOSTS = new Set([
+  'www.youtube.com', 'github.com', 'www.google.com', 'www.wikipedia.org',
+  'www.reddit.com', 'www.instagram.com', 'maps.google.com',
+]);
+function quickLaunch(action) {
+  Object.freeze(action);
+  quickLaunches.add(action);
+  return action;
+}
+function isQuickLaunch(action) {
+  return quickLaunches.has(action);
+}
+
 const GREETING = /^(?:(?:hey|hi|hello|yo)(?:\s+there)?|(?:hey|hi|hello|yo)(?:\s*,\s*|\s+)jarvis|good (?:morning|afternoon|evening)(?:,? jarvis)?|jarvis),?$/i;
 const TIME_REQUEST = /^(?:what(?:'s| is) (?:the (?:current )?time)|what time is it|tell me (?:what time it is|the (?:current )?time)|(?:the )?(?:current )?time)(?: (?:right )?now)?$/;
 const DATE_REQUEST = /^(?:what(?:'s| is) (?:the (?:current )?date|today's date)|what (?:day|date) is (?:it|today)|tell me (?:the (?:current )?date|today's date|what day it is)|(?:the )?(?:current )?date)(?: today)?$/;
@@ -107,13 +123,20 @@ function openRequest(text, platform) {
     const appId = (Object.hasOwn(APPS, key) && APPS[key])
       || (platform === 'win32' && Object.hasOwn(WINDOWS_APPS, key) && WINDOWS_APPS[key]);
     if (appId) {
-      return { message: 'I can open ' + candidate + ' after you confirm.', action: { type: 'openApp', app: appId, label: 'Open ' + candidate } };
+      const action = { type: 'openApp', app: appId, label: 'Open ' + candidate };
+      if (appId !== 'taskManager') return { message: 'Opening ' + candidate + '.', action: quickLaunch(action) };
+      return { message: 'I can open ' + candidate + ' after you confirm.', action };
     }
     if (UNSUPPORTED_OPEN.test(app) || EXECUTABLE_NAME.test(candidate)) return { message: OPEN_LIMIT };
     const url = Object.hasOwn(SITES, app) ? 'https://' + SITES[app]
       : /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\.[a-z]{2,}(?:\/[^\s]*)?$/i.test(candidate) ? 'https://' + candidate : candidate;
     if (!/\s/.test(url) && isAllowedHttpsUrl(url)) {
-      return { message: 'I can open that website after you confirm.', action: { type: 'openUrl', url, label: 'Open ' + new URL(url).hostname } };
+      const host = new URL(url).hostname;
+      const action = { type: 'openUrl', url, label: 'Open ' + host };
+      if (Object.hasOwn(SITES, app) && QUICK_SITE_HOSTS.has(host)) {
+        return { message: 'Opening ' + candidate + '.', action: quickLaunch(action) };
+      }
+      return { message: 'I can open that website after you confirm.', action };
     }
   }
   if (/^[a-z][a-z0-9+.-]*:/i.test(target)) return { message: OPEN_LIMIT };
@@ -137,10 +160,10 @@ function createCommandEngine({ platform = process.platform, now = () => new Date
       }
       if (/^(are you there|hear me|you there|are you listening)$/.test(intent)) return { message: "I’m here. Go ahead." };
       if (/^(?:thanks|thank you)(?: a lot)?(?:,? jarvis)?$/.test(intent)) return { message: "You’re welcome." };
-      if (/^(how are you|how's it going|what's up)$/.test(intent) && source === 'voice') return { message: "I’m good, thanks. What’s on your mind?" };
+      if (/^(how are you|how's it going|what's up)(?:,? jarvis)?$/.test(intent)) return { message: "I’m good, thanks. What’s on your mind?" };
 
       if (/^(help|what can you do|commands)$/.test(intent)) {
-        return { message: 'I can tell the time and date, show basic system info, set reminders, save notes, open approved apps or public HTTPS websites with confirmation, search the web with confirmation, copy text with confirmation, and answer questions when a local model is selected.' };
+        return { message: 'I can tell the time and date, show basic system info, set reminders, save notes, open known apps and sites directly, ask before opening other public HTTPS websites or searching the web, copy text with confirmation, and answer questions when a local model is selected.' };
       }
       if (TIME_REQUEST.test(intent)) return { message: 'The time is ' + now().toLocaleTimeString() + '.' };
       if (DATE_REQUEST.test(intent)) return { message: 'Today is ' + now().toLocaleDateString() + '.' };
@@ -286,6 +309,7 @@ function createConfirmationManager({ now = Date.now, createId = randomUUID, ttlM
 
 module.exports = {
   createCommandEngine,
+  isQuickLaunch,
   buildAppCommand,
   createConfirmationManager,
   isAllowedHttpsUrl,

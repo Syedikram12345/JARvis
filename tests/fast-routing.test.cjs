@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createCommandEngine, createConfirmationManager } = require('../desktop/commands.cjs');
+const { createCommandEngine, createConfirmationManager, isQuickLaunch } = require('../desktop/commands.cjs');
 
 function noModelEngine(config = {}) {
   let hits = 0;
@@ -32,14 +32,24 @@ test('common voice phrasings answer locally without touching extra commands or O
   check();
 });
 
-test('natural launching still returns an exact approved action for confirmation', async () => {
+test('exact safe launches are minted locally and other launches remain gated', async () => {
   const { engine, check } = noModelEngine();
   const website = await engine.execute('Please open up YouTube for me!', 'voice');
   assert.deepEqual(website.action, { type: 'openUrl', url: 'https://www.youtube.com', label: 'Open www.youtube.com' });
-  assert.match(website.message, /after you confirm/);
+  assert.match(website.message, /^Opening/);
+  assert.equal(isQuickLaunch(website.action), true);
+  assert.equal(isQuickLaunch({ ...website.action }), false, 'action properties are not an approval');
   assert.equal(website.confirmation, undefined);
   const app = await engine.execute('Could you please launch the calculator, please?', 'voice');
   assert.equal(app.action.app, 'calculator');
+  assert.equal(isQuickLaunch(app.action), true);
+  assert.equal(Object.isFrozen(app.action), true);
+  for (const phrase of ['Open https://www.youtube.com/watch?v=123', 'Open Gmail', 'Open WhatsApp', 'Open Task Manager', 'Search YouTube for accounts']) {
+    const gated = await engine.execute(phrase, 'voice');
+    assert.ok(gated.action, phrase);
+    assert.equal(isQuickLaunch(gated.action), false, phrase);
+    assert.match(gated.message, /after you confirm/, phrase);
+  }
   const confirmation = createConfirmationManager();
   let runs = 0;
   const offer = confirmation.offer(app.action, app.action.label);
@@ -80,4 +90,16 @@ test('side effects in payload text, historical queries, and unknown wording reta
   assert.deepEqual(seen.map(x => x.text), ['please open YouTube and Calculator', 'what is the date of Diwali next year?']);
   assert.equal(seen[1].source, 'voice');
   assert.strictEqual(seen[1].requestOptions, options);
+});
+
+test('a model, arbitrary web request, clipboard or draft cannot manufacture a direct launch', async () => {
+  const action = { type: 'openUrl', url: 'https://www.youtube.com', label: 'Open www.youtube.com', quickLaunch: true };
+  const engine = createCommandEngine({ chat: async () => ({ message: 'I can do that.', action }) });
+  const response = await engine.execute('Could I watch a video later?');
+  assert.equal(isQuickLaunch(response.action), false);
+  for (const phrase of ['Copy something private', 'Draft email to demo@example.com subject Test message Hello', 'Open https://example.com']) {
+    const gated = await engine.execute(phrase);
+    assert.ok(gated.action, phrase);
+    assert.equal(isQuickLaunch(gated.action), false, phrase);
+  }
 });

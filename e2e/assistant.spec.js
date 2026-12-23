@@ -463,10 +463,10 @@ test('neural audio uses the selected volume and stops without leaving audio reso
   await page.getByRole('textbox', { name: 'Your command' }).fill('Hello');
   await page.getByRole('button', { name: 'Send command' }).click();
   await expect.poll(() => page.evaluate(() => window.currentAudio?.volume)).toBe(0.65);
-  await page.getByRole('button', { name: 'Stop conversation', exact: true }).click();
+  await page.getByRole('button', { name: 'Stop reply', exact: true }).click();
   await expect.poll(() => page.evaluate(() => window.audioPaused)).toBe(1);
   expect(await page.evaluate(() => window.audioRevoked)).toBe(1);
-  await expect(page.getByRole('button', { name: 'Stop conversation', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Stop reply', exact: true })).toHaveCount(0);
 });
 
 test('Escape cancels a pending AI reply and ignores late results', async ({ page }) => {
@@ -682,4 +682,69 @@ test('uses the web once, exposes source evidence, and chooses offline on the fol
   await send.click();
   await expect(page.getByText('I don’t know.', { exact: true })).toBeVisible();
   expect(await page.evaluate(() => window.calls.some(c => c[0] === 'execute' && c[1] === 'Answer offline: Why did it change?'))).toBe(true);
+});
+
+test('online conversation repeats clips only between replies and stops on a spoken mute', async ({ page }) => {
+  await desktopMock(page, { ...defaults, micEnabled: true, onlineSpeech: true, volume: 80 });
+  await page.addInitScript(() => {
+    // Deterministic audio test double: a few loud frames then quiet frames.
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: {
+      getUserMedia: async () => {
+        window.captures = (window.captures || 0) + 1;
+        return { getTracks: () => [{ stop: () => { window.trackStops = (window.trackStops || 0) + 1; } }] };
+      }
+    } });
+    window.AudioContext = class {
+      resume() { return Promise.resolve(); }
+      close() { return Promise.resolve(); }
+      createMediaStreamSource() { return { connect() {} }; }
+      createAnalyser() {
+        let frames = 0;
+        return { fftSize: 1024, getFloatTimeDomainData(data) { data.fill(++frames <= 5 ? .2 : 0); } };
+      }
+    };
+    window.MediaRecorder = class {
+      static isTypeSupported() { return true; }
+      constructor() { this.state = 'inactive'; }
+      start() { this.state = 'recording'; }
+      stop() {
+        if (this.state === 'inactive') return;
+        this.state = 'inactive';
+        queueMicrotask(() => {
+          this.ondataavailable?.({ data: new Blob(['test clip']) });
+          this.onstop?.();
+        });
+      }
+    };
+  });
+  await page.goto('/');
+  await page.evaluate(() => {
+    let active = false, index = 0;
+    window.jarvis.beginOnlineSession = async () => { active = true; window.navigateListener('online-session-start'); };
+    window.jarvis.onlineSessionStatus = async () => ({ active });
+    window.jarvis.cancelOnline = async () => { active = false; };
+    window.jarvis.transcribeOnline = async () => ['Hey JARVIS', 'Open YouTube', 'Stop listening'][index++];
+    window.jarvis.execute = async text => {
+      window.calls.push(['execute', text]);
+      return { message: text === 'Open YouTube' ? 'Opened the website.' : 'Hey! What can I do for you?', receipt: { route: 'local' } };
+    };
+    window.jarvis.speak = async request => {
+      window.calls.push(['speak', request]);
+      if (request.text.startsWith('Hey!')) await new Promise(resolve => { window.finishOnlineGreeting = resolve; });
+      return { ok: true };
+    };
+    window.navigateListener('command');
+  });
+  await page.getByRole('button', { name: 'Start online conversation', exact: true }).click();
+  await expect(page.getByText('ONLINE VOICE · ACTIVE')).toBeVisible();
+  await expect.poll(() => page.evaluate(() => Boolean(window.finishOnlineGreeting))).toBe(true);
+  expect(await page.evaluate(() => window.captures)).toBe(1);
+  await page.evaluate(() => window.finishOnlineGreeting());
+  await expect(page.getByText('Opened the website.', { exact: true })).toBeVisible();
+  await expect(page.getByRole('status')).toContainText('Microphone muted');
+  const calls = await page.evaluate(() => window.calls);
+  expect(calls).toContainEqual(['execute', 'Hey JARVIS']);
+  expect(calls).toContainEqual(['execute', 'Open YouTube']);
+  expect(calls.some(c => c[0] === 'settings' && c[1].micEnabled === false)).toBe(true);
+  expect(await page.evaluate(() => window.captures)).toBe(3);
 });

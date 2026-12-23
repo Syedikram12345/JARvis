@@ -6,7 +6,7 @@ const { lookup } = require('node:dns/promises');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const zlib = require('node:zlib');
-const { createCommandEngine, createConfirmationManager, buildAppCommand, isAllowedHttpsUrl, isPublicAddress } = require('./commands.cjs');
+const { createCommandEngine, isQuickLaunch, createConfirmationManager, buildAppCommand, isAllowedHttpsUrl, isPublicAddress } = require('./commands.cjs');
 const {
   DEFAULT_SETTINGS, validateSettings, speechArgs, makeSpeechEvent, createSerialQueue,
   isExpectedFileUrl, isTrustedAudioPermission, parseInstallerPreferredName,
@@ -28,6 +28,40 @@ const voiceCheck = createVoiceCheck({
   emit: progress => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('jarvis:voice-check-progress', progress); },
 });
 let onlineArmedUntil = 0;
+let onlineGrantGeneration = 0;
+const { createOnlineSession } = require('./online-session.cjs');
+const onlineSession = createOnlineSession();
+let sessionTimer;
+let sessionPrompt = false;
+function endOnlineSession(notify = true) {
+  const wasActive = !!sessionTimer;
+  clearInterval(sessionTimer); sessionTimer = null;
+  onlineSession.stop(); onlineArmedUntil = 0; onlineGrantGeneration++;
+  onlineTranscriber.cancel();
+  if (wasActive) refreshTrayMenu();
+  if (wasActive && notify && mainWindow && !mainWindow.isDestroyed()) navigate('online-session-ended');
+}
+async function beginOnlineSession() {
+  if (sessionPrompt || !mainWindow || mainWindow.isDestroyed() || !settings.onboardingComplete) return;
+  if (onlineSession.active()) { endOnlineSession(); return; }
+  sessionPrompt = true;
+  try {
+    if (!settings.onlineSpeech || !(await onlineStatus()).configured) { showWindow('settings'); return; }
+    const promptGeneration = onlineGrantGeneration;
+    const choice = await dialog.showMessageBox(mainWindow, {
+      type: 'question', title: 'Start online conversation?', message: 'Talk naturally with online Whisper?',
+      detail: 'Short mic clips containing sound are sent to Groq while this session is active, not while JARVIS speaks. Nearby speech may be captured. Use your free-plan key; free limits apply and paid accounts can incur charges. Stops after 10 minutes, 90 seconds without an upload, 24 clips, or when you stop, mute, hide or quit. No automatic restart.',
+      buttons: ['Cancel', 'Start online conversation'], defaultId: 0, cancelId: 0, noLink: true,
+    });
+    if (choice.response !== 1 || promptGeneration !== onlineGrantGeneration || !settings.onlineSpeech || !mainWindow || mainWindow.isDestroyed()) return;
+    endOnlineSession(false); stopListening(); stopInterruptListener(); stopSpeaking();
+    onlineSession.start();
+    refreshTrayMenu();
+    sessionTimer = setInterval(() => { if (!onlineSession.active()) endOnlineSession(); }, 500);
+    sessionTimer.unref();
+    showWindow('online-session-start');
+  } finally { sessionPrompt = false; }
+}
 const { createLocalRuntime } = require('./local-runtime.cjs');
 const { prepareOllama, findOllamaExecutable } = require('./ollama-setup.cjs');
 const { prepareKokoro, findKokoro } = require('./kokoro-setup.cjs');
@@ -302,7 +336,7 @@ function saveSettings(partial) {
     if (next.model !== settings.model || next.preferredName !== settings.preferredName) conversation.clear();
     if (next.speechCulture !== settings.speechCulture) { stopListening(); stopInterruptListener(); }
     if (!next.webLookup || !next.allowWeb) webLookup.cancel();
-    if (!next.onlineSpeech && settings.onlineSpeech) { onlineArmedUntil = 0; onlineTranscriber.cancel(); }
+    if (!next.onlineSpeech || !next.micEnabled) endOnlineSession();
     settings = next;
     if (!next.micEnabled) { oneShotAllowedUntil = 0; stopListening(); stopInterruptListener(); }
     if (!next.bargeIn) stopInterruptListener();
@@ -385,23 +419,29 @@ async function saveOnlineKey(value) {
 }
 
 async function removeOnlineKey() {
-  onlineArmedUntil = 0;
-  onlineTranscriber.cancel();
+  endOnlineSession();
   await saveSettings({ onlineSpeech: false });
   await fs.rm(onlineKeyPath(), { force: true });
   return onlineStatus();
 }
 
 async function transcribeOnline(packet) {
-  if (!settings.onlineSpeech || !settings.onboardingComplete || Date.now() >= onlineArmedUntil) throw new Error('Start an online Talk once request first.');
+  if (!settings.onlineSpeech || !settings.onboardingComplete) throw new Error('Start an online Talk once request first.');
+  const inSession = onlineSession.active();
+  if (!inSession && Date.now() >= onlineArmedUntil) throw new Error('Start an online Talk once request first.');
+  const grant = onlineGrantGeneration;
+  const ticket = inSession ? onlineSession.claim() : null;
   onlineArmedUntil = 0;
   if (!packet || !ArrayBuffer.isView(packet.bytes) || packet.bytes.byteLength < 1 || packet.bytes.byteLength > 1_048_576) throw new Error('That audio clip is too large or invalid.');
   if (process.platform !== 'win32' || !safeStorage.isEncryptionAvailable()) throw new Error('Secure Windows key storage is not available.');
   let key;
   try { key = safeStorage.decryptString(await fs.readFile(onlineKeyPath())); }
   catch { throw new Error('Add your Groq Free Plan API key in Speech recognition settings.'); }
-  // One deliberate shortcut invocation permits at most one short upload.
-  return onlineTranscriber.transcribe({ key, bytes: new Uint8Array(packet.bytes.buffer, packet.bytes.byteOffset, packet.bytes.byteLength), mime: packet.mime });
+  // Stop/mute/hide can revoke the grant even during key storage I/O.
+  if (grant !== onlineGrantGeneration || !settings.onlineSpeech || (inSession && !onlineSession.valid(ticket))) throw Error('Online conversation ended.');
+  const text = await onlineTranscriber.transcribe({ key, bytes: new Uint8Array(packet.bytes.buffer, packet.bytes.byteOffset, packet.bytes.byteLength), mime: packet.mime });
+  if (grant !== onlineGrantGeneration || (inSession && !onlineSession.valid(ticket))) throw Error('Online conversation ended.');
+  return text;
 }
 
 function localDataDir() {
@@ -680,12 +720,20 @@ async function execute(text, source, clientId) {
   if (type === 'copy' && !settings.allowClipboard) return { message: 'Clipboard actions are disabled in settings.' };
   if (type === 'openApp' && !settings.allowApps) return { message: 'App launching is disabled in settings.' };
   if (type === 'openUrl' && !settings.allowWeb) return { message: 'Website actions are disabled in settings.' };
+  if (isQuickLaunch(result.action)) {
+    try {
+      const message = await runAction(result.action, () => generation === replyGeneration);
+      if (generation === replyGeneration) conversation.recordOutcome(message);
+      return { message, receipt: result.receipt };
+    } catch (error) { return { message: error.message || 'Could not open that app or website.', receipt: result.receipt }; }
+  }
   const confirmation = confirmations.offer(result.action, result.action.label);
   pendingConfirmationId = confirmation.id;
   return { message: result.message, confirmation, receipt: result.receipt };
 }
 
-async function runAction(action) {
+async function runAction(action, stillWanted = () => true) {
+  if (!stillWanted()) throw Error('Action canceled.');
   if (action.type === 'openFoundFile') return fileFinder.open(action.id);
   if (action.type === 'openStudyNotes') {
     if (!settings.allowNotes || !(await fs.lstat(studyNotesPath())).isFile()) throw new Error('Local study notes are unavailable.');
@@ -707,6 +755,7 @@ async function runAction(action) {
     if (!settings.allowWeb || !isAllowedHttpsUrl(action.url)) throw new Error('Website policy changed.');
     const addresses = await lookup(new URL(action.url).hostname, { all: true, verbatim: true });
     if (!addresses.length || addresses.some(({ address }) => !isPublicAddress(address))) throw new Error('That website resolves to a non-public address.');
+    if (!stillWanted() || !settings.allowWeb) throw new Error('Website action canceled.');
     await shell.openExternal(action.url);
     return 'Opened the website.';
   }
@@ -746,7 +795,7 @@ function stopListening() {
 function stopVoiceAndDrag() {
   voiceCheck.cancel();
   oneShotAllowedUntil = 0;
-  onlineArmedUntil = 0; onlineTranscriber.cancel();
+  endOnlineSession();
   stopInterruptListener();
   invalidateReply();
   stopListening();
@@ -755,6 +804,7 @@ function stopVoiceAndDrag() {
 }
 
 function startListening(mode) {
+  if (onlineSession.active()) return Promise.reject(new Error('An online conversation is active.'));
   voiceCheck.cancel();
   const once = mode === 'once' && oneShotAllowedUntil > Date.now();
   if (!settings.onboardingComplete || (!settings.micEnabled && !once)) return Promise.reject(new Error('The microphone is muted. Unmute it first.'));
@@ -868,7 +918,9 @@ function startInterruptListener() {
 
 function pushToTalk() {
   if (!mainWindow || mainWindow.isDestroyed() || !settings.onboardingComplete) return;
+  if (onlineSession.active()) { endOnlineSession(); stopSpeaking(); return; }
   oneShotAllowedUntil = Date.now() + 7_000;
+  onlineGrantGeneration++;
   onlineArmedUntil = settings.onlineSpeech ? Date.now() + 25_000 : 0;
   mainWindow.showInactive();
   mainWindow.webContents.send('jarvis:navigate', 'push-to-talk');
@@ -950,6 +1002,10 @@ async function speak(request) {
 
 function navigate(panel) {
   if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (['online-session-start', 'online-session-ended'].includes(panel)) {
+    if (panel === 'online-session-start') resizePanel('command');
+    mainWindow.webContents.send('jarvis:navigate', panel); return;
+  }
   if (!Object.hasOwn(PANEL_SIZE, panel) && panel !== 'hide') throw new Error('Unknown panel.');
   if (panel === 'hide') return hideWindow();
   resizePanel(panel);
@@ -1007,6 +1063,7 @@ function endDrag() {
 }
 
 function hideWindow() {
+  endOnlineSession();
   if (settings.micEnabled) endDrag();
   else stopVoiceAndDrag();
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.hide();
@@ -1018,6 +1075,7 @@ function showContextMenu() {
   Menu.buildFromTemplate([
     { label: settings.micEnabled ? 'Mute microphone' : 'Unmute microphone', click: () => showWindow('listen') },
     { label: 'Talk once', click: pushToTalk },
+    { label: onlineSession.active() ? 'Stop online conversation' : 'Start online conversation', click: () => void beginOnlineSession().catch(() => {}) },
     { label: 'Open chat', click: () => showWindow('command') },
     { type: 'separator' },
     { label: 'Settings', click: () => showWindow('settings') },
@@ -1109,11 +1167,12 @@ function createTray() {
 
 function refreshTrayMenu() {
   if (!tray || tray.isDestroyed()) return;
-  tray.setToolTip(settings.micEnabled ? 'JARVIS · microphone enabled' : 'JARVIS · microphone muted');
+  tray.setToolTip(onlineSession.active() ? 'JARVIS · online conversation active' : settings.micEnabled ? 'JARVIS · microphone enabled' : 'JARVIS · microphone muted');
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: 'Show', click: () => showWindow('none') },
     { label: settings.micEnabled ? 'Mute microphone' : 'Unmute microphone', click: () => showWindow('listen') },
     { label: 'Talk once', click: pushToTalk },
+    { label: onlineSession.active() ? 'Stop online conversation' : 'Start online conversation', click: () => void beginOnlineSession().catch(() => {}) },
     { label: 'Settings', click: () => showWindow('settings') },
     { label: 'Admin', click: () => showWindow('admin') },
     { type: 'separator' },
@@ -1168,7 +1227,9 @@ function registerIpc() {
   trustedHandler('jarvis:save-online-key', saveOnlineKey);
   trustedHandler('jarvis:remove-online-key', removeOnlineKey);
   trustedHandler('jarvis:transcribe-online', transcribeOnline);
-  trustedHandler('jarvis:cancel-online', () => { onlineArmedUntil = 0; onlineTranscriber.cancel(); return { ok: true }; });
+  trustedHandler('jarvis:cancel-online', () => { endOnlineSession(false); return { ok: true }; });
+  trustedHandler('jarvis:online-session-status', () => ({ active: onlineSession.canContinue() }));
+  trustedHandler('jarvis:begin-online-session', beginOnlineSession);
   trustedHandler('jarvis:start-local-setup', startLocalSetup);
   trustedHandler('jarvis:cancel-local-setup', cancelLocalSetup);
   trustedHandler('jarvis:clear-conversation', () => {
@@ -1208,6 +1269,8 @@ if (primaryInstance) app.whenReady().then(async () => {
     void startConfiguredServices();
   }
   powerMonitor.on('resume', checkReminders);
+  powerMonitor.on('suspend', () => endOnlineSession());
+  powerMonitor.on('lock-screen', () => endOnlineSession());
   reminderTimer = setInterval(checkReminders, 5_000);
   void checkReminders();
   globalShortcut.register('Control+Shift+J', () => mainWindow?.isVisible() ? hideWindow() : showWindow('none'));
@@ -1221,7 +1284,7 @@ if (primaryInstance) app.whenReady().then(async () => {
 });
 
 app.on('before-quit', () => {
-  onlineArmedUntil = 0; onlineTranscriber.cancel();
+  endOnlineSession();
   setupController?.abort();
   localRuntime.dispose();
   clearInterval(reminderTimer);

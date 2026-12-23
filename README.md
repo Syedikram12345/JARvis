@@ -27,7 +27,7 @@ Keyboard shortcuts: **Ctrl+Shift+J** shows/hides JARVIS, **Ctrl+Shift+L** starts
 
 ## Free, local voice
 
-Windows speech recognition and speech synthesis use `System.Speech` through a small bundled .NET Framework helper. The helper is compiled from the source in this repository using the Windows .NET Framework compiler; it does not change PowerShell execution policy. There is no cloud transcription, no key, and no per-request charge. JARVIS uses installed Windows SAPI voices; quality and available languages depend on your computer. It does not promise a paid neural-voice service’s sound quality. Recognition prefers your Windows culture, then another installed dialect of the same language, then an installed English recognizer. For example, an en-IN computer with only en-US speech installed uses en-US without changing Windows settings.
+Windows speech recognition and speech synthesis use `System.Speech` through a small bundled .NET Framework helper. The helper is compiled from the source in this repository using the Windows .NET Framework compiler; it does not change PowerShell execution policy. Normal Windows listening has no cloud transcription, key or per-request charge. JARVIS uses installed Windows SAPI voices; quality and available languages depend on your computer. It does not promise a paid neural-voice service’s sound quality. Recognition prefers your Windows culture, then another installed dialect of the same language, then an installed English recognizer. For example, an en-IN computer with only en-US speech installed uses en-US without changing Windows settings.
 
 1. In **Windows Settings → System → Sound**, select your default microphone and check its input level.
 2. In **Privacy & security → Microphone**, allow desktop applications to access the microphone.
@@ -68,7 +68,7 @@ Cancel
 Stop listening
 ```
 
-Opening an app/site or changing the clipboard requires short-lived, single-use approval. Disabling a capability cancels pending approvals and prevents the underlying native action, not just its UI. Notes also require confirmation and are appended locally; existing files are not overwritten.
+Exact known ordinary app and public homepage commands open immediately if enabled. Arbitrary websites, private or sensitive actions, clipboard changes, and model-proposed actions still require short-lived, single-use approval. Disabling a capability cancels pending approvals and prevents the underlying native action, not just its UI. Notes also require confirmation and are appended locally; existing files are not overwritten.
 
 ## Launcher and message drafts
 
@@ -97,7 +97,7 @@ Use AM/PM or a full 24-hour time like 19:00. If you omit the day, JARVIS chooses
 
 ## First-minute voice check
 
-On first launch or in **Settings → Voice check**, press **Listen for this phrase**, then speak when you see **Listening**. Practice does not run any command or send audio online. JARVIS shows the Windows transcript. When a misheard phrase is safe to save, **Save this correction** associates that exact phrase with the practice command on this PC. Remove corrections in the same panel. This is not voice-model retraining and never bypasses confirmations for actions such as opening YouTube. Use **Test speaker** to check output separately.
+On first launch or in **Settings → Voice check**, press **Listen for this phrase**, then speak when you see **Listening**. Practice does not run any command or send audio online. JARVIS shows the Windows transcript. When a misheard phrase is safe to save, **Save this correction** associates that exact phrase with the practice command on this PC. Remove corrections in the same panel. This is not voice-model retraining and never grants new permissions or bypasses any confirmation required by the normal action policy. Use **Test speaker** to check output separately.
 
 Say **“Start exam prep”** to start a 25-minute focus timer and hear the first offline Computer Fundamentals question. If JARVIS notes exist, it asks before opening them. **“Who made you?”** is answered directly: “I’m JARVIS, a Windows assistant created by Syed.”
 
@@ -107,11 +107,11 @@ Say **“Look up [question]”** for source excerpts and links, or **“Answer o
 
 **Why this answer?** explains whether the app used an offline command, an unchecked model answer, or web results. JARVIS shows source cards and does not treat search results or a model opinion as a certainty score. Mark a reply helpful, wrong or misheard, and edit and retry if necessary; feedback doesn't train or persist anything by itself.
 
-## Speech recognition and optional online Talk once
+## Speech recognition and online conversation
 
 Windows speech works locally with no account. JARVIS has a dedicated grammar for its name and frequent commands, plus normal dictation. If recognition is uncertain, it asks for a repeat instead of guessing. **Last request** shows the words it heard and which ones it interpreted. The compact jelly is 140×158; listening and speaking remain visible without a Thinking label. In **Settings → Speech recognition**, choose an installed language such as **en-IN** if available. This is separate from the Windows voice used to read replies.
 
-As an optional fallback, **Settings → Speech recognition → Optional online transcription** can send **Talk once** audio to [Groq Whisper](https://console.groq.com/docs/speech-to-text). Use a manually created [Groq Free Plan account](https://console.groq.com/docs/rate-limits) key only; free limits apply and keys from paid accounts can incur charges. JARVIS has no checkout and does not upgrade your plan. Enable **Send Talk once clips to Groq** only if you want this. Then press **Ctrl+Shift+Space** or choose **Talk once** from the right-click/tray menu. At most one short clip is uploaded per deliberate activation. Normal listening never uploads audio. The key is stored with Windows secure storage; the recording is not saved by JARVIS. Remove the key or switch the option off at any time. Open-ended answers still use your configured local Ollama model.
+As an optional fallback, **Settings → Speech recognition → Optional online transcription** can send **Talk once** audio to [Groq Whisper](https://console.groq.com/docs/speech-to-text). Use a manually created [Groq Free Plan account](https://console.groq.com/docs/rate-limits) key only; free limits apply and keys from paid accounts can incur charges. JARVIS has no checkout and does not upgrade your plan. Enable **Allow online speech when I start it** only if you want this. Then press **Ctrl+Shift+Space** or choose **Talk once** from the right-click/tray menu. At most one short clip is uploaded per deliberate activation. For hands-free recognition, choose **Start online conversation** in the jelly/right-click menu or chat, or ask for it by voice, and approve the session notice. Speak successive requests without pressing another button. The microphone records short clips between replies; silence is skipped, but nearby speech may be captured. Say **stop listening** to mute or **stop conversation** to end the online session and return to the existing local mic preference. While a session is active, important actions ask for the explicit phrase **JARVIS confirm** or **JARVIS cancel** (buttons also work). Mute, hide, close, quit, lock or suspend ends the grant; it is also bounded to 10 minutes, 90 seconds without an upload, or 24 clips. No upload resumes after restart or automatic retry after an error. Normal listening never uploads audio. The key is stored with Windows secure storage; the recording is not saved by JARVIS. Remove the key or switch the option off at any time. Open-ended answers still use your configured local Ollama model.
 
 ## Faster, clearer replies
 
@@ -162,7 +162,7 @@ npm run dist:win
 ## Privacy & boundaries
 
 - Windows microphone audio is processed locally, not recorded or uploaded. Mute from the jelly or tray menu; the choice is saved. The diagnostic stops after six seconds or when its panel closes.
-- Windows audio stays local. The optional Ollama and Kokoro connections are loopback-only. Web searches open the system browser only after confirmation.
+- Windows recognition and default speech output stay local. Optional Groq transcription uploads only deliberately authorized short audio clips. The optional Ollama and Kokoro connections are loopback-only. Web searches open the system browser only after confirmation.
 - Preferences and plaintext notes are in Electron’s per-user application-data directory. No cloud account is required.
 - Renderer sandboxing, context isolation, validated IPC, fixed executable paths, HTTPS validation, and single-use approvals remain enforced.
 - No arbitrary shell, purchases, deletion, hidden remote management, full mouse/keyboard automation, background wake word, or unrestricted computer control.

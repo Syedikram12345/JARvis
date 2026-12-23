@@ -1,6 +1,6 @@
 {
   "name": "jarvis-desktop",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "private": true,
   "description": "A free, local-first floating voice companion for Windows",
   "author": "JARVIS contributors",

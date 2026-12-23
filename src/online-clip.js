@@ -58,7 +58,7 @@ export async function captureOnlineClip({ signal, onListening } = {}) {
         if (recorder.state !== 'inactive') recorder.stop();
         else finish(null, error);
       }
-      function abort() { stop(makeAbortError()); }
+      function abort() { stop(makeAbortError()); for (const track of stream.getTracks()) track.stop(); }
       signal?.addEventListener('abort', abort, { once: true });
       recorder.ondataavailable = event => {
         size += event.data.size;

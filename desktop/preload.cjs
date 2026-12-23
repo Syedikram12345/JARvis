@@ -19,6 +19,8 @@ contextBridge.exposeInMainWorld('jarvis', Object.freeze({
   markVoiceCheckDone: () => ipcRenderer.invoke('jarvis:voice-check-done'),
   onVoiceCheckProgress: callback => subscribe('jarvis:voice-check-progress', callback),
   onlineStatus: () => ipcRenderer.invoke('jarvis:online-status'),
+  onlineSessionStatus: () => ipcRenderer.invoke('jarvis:online-session-status'),
+  beginOnlineSession: () => ipcRenderer.invoke('jarvis:begin-online-session'),
   webLookupStatus: () => ipcRenderer.invoke('jarvis:web-lookup-status'),
   saveWebLookupKey: key => ipcRenderer.invoke('jarvis:save-web-lookup-key', key),
   removeWebLookupKey: () => ipcRenderer.invoke('jarvis:remove-web-lookup-key'),

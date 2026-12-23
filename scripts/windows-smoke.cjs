@@ -117,7 +117,10 @@ async function main() {
     const denied = await page.evaluate(() => window.jarvis.execute('Open calculator'));
     assert.equal(denied.confirmation, undefined);
     await page.evaluate(() => window.jarvis.saveSettings({ allowApps: true }));
-    const offered = await page.evaluate(() => window.jarvis.execute('Open calculator'));
+    const launched = await page.evaluate(() => window.jarvis.execute('Open calculator'));
+    assert.equal(launched.confirmation, undefined);
+    assert.match(launched.message, /Opened the approved app/);
+    const offered = await page.evaluate(() => window.jarvis.execute('Open https://example.com'));
     assert.ok(offered.confirmation.id);
     await page.evaluate(id => window.jarvis.cancel(id), offered.confirmation.id);
     const echoedNavigation = await page.evaluate(async () => {

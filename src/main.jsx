@@ -47,6 +47,8 @@ function App() {
   const lastInput = useRef('');
   const [retryNotice, setRetryNotice] = useState('');
   const [onlinePhase, setOnlinePhase] = useState('');
+  const [onlineSessionOn, setOnlineSessionOn] = useState(false);
+  const onlineSessionRef = useRef(false);
   const onlineControl = useRef(null);
   const [error, setError] = useState('');
   const [voiceError, setVoiceError] = useState('');
@@ -135,6 +137,7 @@ function App() {
   function cancelOnlineCapture() {
     if (!onlineControl.current) return;
     onlineControl.current.abort();
+    onlineSessionRef.current = false; setOnlineSessionOn(false);
     void window.jarvis?.cancelOnline?.()?.catch(() => {});
     setOnlinePhase('');
   }
@@ -143,6 +146,56 @@ function App() {
     if (desktop) void window.jarvis.cancelOnline?.()?.catch(() => {});
   }, []);
 
+  async function startOnlineSession() {
+    if (!desktop || onlineControl.current || pushChanging.current) {
+      if (desktop) await window.jarvis.cancelOnline?.();
+      return;
+    }
+    const controller = new AbortController();
+    onlineControl.current = controller;
+    onlineSessionRef.current = true; setOnlineSessionOn(true);
+    setMenu(null); setPanel('command'); setMessage('Online conversation active. Speak naturally.');
+    setError(''); setReceipt(null); setEvidence(null); setRating(''); setRetryNotice('');
+    requestId.current++; busyRef.current = false; setBusy(false); setConfirmation(null);
+    try {
+      await window.jarvis.cancelReply();
+      await voice.stop();
+      while (!controller.signal.aborted && (await window.jarvis.onlineSessionStatus()).active) {
+        // Each utterance is recorded locally; no sound means no upload. The next
+        // recording starts only after its preceding reply has finished speaking.
+        if (controller.signal.aborted) break;
+        setOnlinePhase('starting');
+        const clip = await captureOnlineClip({ signal: controller.signal, onListening: () => setOnlinePhase('listening') });
+        if (controller.signal.aborted) break;
+        setOnlinePhase('');
+        if (!clip) continue;
+        const heard = await window.jarvis.transcribeOnline(clip);
+        if (controller.signal.aborted) break;
+        if (!heard) continue;
+        await live.current.handleSpeech({ text: heard }, true);
+      }
+      if (!controller.signal.aborted) setRetryNotice('Online conversation ended. Start another when ready.');
+    } catch (failure) {
+      if (!controller.signal.aborted) setError(failure.message || 'Online speech stopped. Start another session when ready.');
+    } finally {
+      onlineSessionRef.current = false; setOnlineSessionOn(false);
+      if (onlineControl.current === controller) {
+        onlineControl.current = null;
+        await window.jarvis.cancelOnline?.().catch(() => {});
+      }
+      setOnlinePhase('');
+      if (!controller.signal.aborted && live.current.settings.micEnabled === true && ['none', 'command', 'response'].includes(live.current.panel)) await voice.start().catch(e => setError(e.message));
+    }
+  }
+  async function stopOnlineSession({ resumeLocal = true } = {}) {
+    cancelOnlineCapture();
+    requestId.current++; busyRef.current = false; setBusy(false); setStreamText('');
+    await window.jarvis.cancelReply();
+    setConfirmation(null);
+    await voice.stop();
+    setMessage('Online conversation ended.');
+    if (resumeLocal && live.current.settings.micEnabled === true && ['none', 'command', 'response'].includes(live.current.panel)) await voice.start();
+  }
   async function openPanel(next) {
     cancelOnlineCapture();
     const preserveReply = next === 'command' && !busyRef.current;
@@ -235,12 +288,14 @@ function App() {
     finally { setFolderBusy(false); }
   }
   async function navigate(next) {
+    if (next === 'online-session-start') return startOnlineSession();
+    if (next === 'online-session-ended') { if (onlineSessionRef.current) return stopOnlineSession(); return; }
     if (next === 'push-to-talk') return pushToTalk();
     if (next === 'toggle-listen' || next === 'listen') return toggleListening();
     if (next === 'hide') { setMenu(null); if (!desktop || !live.current.settings.micEnabled) return voice.stop(); return; }
     if (['none', 'settings', 'admin', 'command', 'welcome'].includes(next)) return openPanel(next);
   }
-  live.current = { settings, panel, welcome, navigate, openPanel, toggleListening };
+  live.current = { settings, panel, welcome, navigate, openPanel, toggleListening, handleSpeech, confirmation };
   useEffect(() => desktop ? window.jarvis.onNavigate(next => live.current.navigate(next).catch(e => setError(e.message))) : undefined, []);
   useEffect(() => {
     const keys = e => {
@@ -262,9 +317,11 @@ function App() {
     if (busyRef.current) return;
     const decision = evaluateSpokenInput(event, live.current.settings.voiceAliases);
     if (decision.kind === 'ignore' && !online) return;
-    const cloudApproval = online && /^(?:yes|approve|confirm)[.!?]*$/i.test(decision.text);
+    const attemptedApproval = /^(?:jarvis[,: ]+)?(?:yes|approve|confirm|cancel|no)[.!?]*$/i.test(decision.text);
+    const explicitSessionApproval = online && onlineSessionRef.current && live.current.confirmation && /^jarvis[,: ]+(?:confirm|cancel)[.!?]*$/i.test(decision.text);
+    const cloudApproval = online && attemptedApproval && (!!live.current.confirmation || /confirm|approve/i.test(decision.text)) && !explicitSessionApproval;
     if (decision.kind !== 'accept' || cloudApproval) {
-      const notice = cloudApproval ? 'Use the Confirm button for that action.' : 'I didn’t catch that. Try again.';
+      const notice = cloudApproval ? (onlineSessionRef.current && live.current.confirmation ? 'Say JARVIS confirm or JARVIS cancel for that action.' : 'Use the Confirm or Cancel button for that action.') : 'I didn’t catch that. Try again.';
       setRetryNotice(notice);
       setReceipt({ source: 'voice', route: 'retry', input: decision.heard || 'No clear speech detected', confidence: decision.confidence, online });
       setError('');
@@ -280,6 +337,7 @@ function App() {
   async function submit(raw, source = 'typed', recognition = null) {
     const text = raw.trim();
     if (!text || busyRef.current) return;
+    if (source === 'typed' && onlineSessionRef.current) { cancelOnlineCapture(); await voice.stop(); }
     const command = text.replace(/[.!?]+$/, '').toLowerCase().replace(/^(?:(?:hey|hi|hello)[, ]+)?jarvis\b[, ]*(?:please\s+)?/i, '').trim();
     const requestedRoute = /^(?:use the web this time|look it up this time)$/.test(command) ? 'web'
       : /^(?:stay offline|answer offline|local answer this time)$/.test(command) ? 'offline' : '';
@@ -297,6 +355,8 @@ function App() {
     }
     const speakThis = source === 'voice' || live.current.settings.speakTypedReplies === true;
     const showReply = recognition?.online || source !== 'voice' || (desktop && live.current.settings.micEnabled === false) || ['command', 'response'].includes(live.current.panel);
+    if (['stop online conversation', 'end online conversation', 'stop conversation', 'end conversation', 'go offline', 'switch to offline'].includes(command) && onlineSessionRef.current) return stopOnlineSession();
+    if (['start online conversation', 'start online voice'].includes(command) && desktop) return window.jarvis.beginOnlineSession();
     if (['stop', 'stop talking'].includes(command)) {
       await voice.interrupt();
       voice.resume();
@@ -346,7 +406,7 @@ function App() {
         confidence: recognition?.confidence, online: recognition?.online,
       });
       if (showReply) setPanel('response');
-      const spoken = result.confirmation ? `${result.confirmation.label}? Say confirm to approve, or cancel.` : result.message;
+      const spoken = result.confirmation ? (onlineSessionRef.current ? `${result.confirmation.label}? Say JARVIS confirm or JARVIS cancel.` : recognition?.online ? `${result.confirmation.label}? Use Confirm or Cancel.` : `${result.confirmation.label}? Say confirm to approve, or cancel.`) : result.message;
       if (speakThis) await voice.speak(spoken);
     } catch (e) { if (id === requestId.current) { const failure = e.message || 'That request could not be completed.'; setError(failure); if (showReply) setPanel('response'); else await voice.speak(failure); } }
     finally { if (id === requestId.current) { streamTarget.current = null; setStreamText(''); busyRef.current = false; setBusy(false); voice.resume(); } }
@@ -437,11 +497,11 @@ function App() {
       {error && <p role="alert">{error}</p>}<div className="welcome-hints"><span>Click to talk</span><span>Drag to move</span><span>Right-click for more</span></div>
       <small>{desktop ? 'Free, local voice. You can mute the mic at any time from the right-click or tray menu.' : 'Visual preview. Windows voice and desktop actions need the Windows download.'}</small>
     </section>}
-    {['command', 'response'].includes(panel) && <section className="response-card" aria-label="Conversation"><header><span className="eyebrow">{error ? 'LET’S FIX THAT' : voice.enabled ? 'LET’S TALK' : 'JARVIS'}</span><button aria-label="Back to companion" onClick={() => openPanel('none')}><X size={17} /></button></header>
-      <div className="response-content">{(busy || voice.phase === 'speaking' || voice.enabled) && <button className="outline-button" onClick={() => openPanel('command')}>Stop conversation</button>}{(error || message) && <p className={`response ${error ? 'error' : ''}`} role={error ? 'alert' : 'status'}>{error || message}</p>}
+    {['command', 'response'].includes(panel) && <section className="response-card" aria-label="Conversation"><header><span className="eyebrow">{onlineSessionOn ? 'ONLINE VOICE · ACTIVE' : error ? 'LET’S FIX THAT' : voice.enabled ? 'LET’S TALK' : 'JARVIS'}</span><button aria-label="Back to companion" onClick={() => openPanel('none')}><X size={17} /></button></header>
+      <div className="response-content">{desktop && settings.onlineSpeech && (onlineSessionOn ? <><button className="outline-button" onClick={() => stopOnlineSession()}>Stop online conversation</button><p className="field-hint" role="status">{onlinePhase === 'listening' ? 'Listening online…' : voice.phase === 'speaking' ? 'Speaking · mic paused' : busy ? 'Mic paused for reply' : 'Online session · short speech clips sent to Groq'}</p></> : <button className="outline-button" onClick={() => window.jarvis.beginOnlineSession().catch(e => setError(e.message))}>Start online conversation</button>)}{!onlineSessionOn && (busy || voice.phase === 'speaking' || voice.enabled) && <button className="outline-button" onClick={() => openPanel('command')}>Stop reply</button>}{(error || message) && <p className={`response ${error ? 'error' : ''}`} role={error ? 'alert' : 'status'}>{error || message}</p>}
       {streamText && !error && <p className="response response-stream" aria-live="off">{streamText}</p>}
       {!message && !error && !busy && <p className="response-idle">Ask a question or give a command.</p>}
-      {receipt && <details className="request-receipt" open={receipt.route === 'retry' || undefined}><summary>Last request</summary><dl>
+      {!onlineSessionOn && retryNotice.startsWith('Online conversation ended') && <p className="field-hint">{retryNotice}</p>}{receipt && <details className="request-receipt" open={receipt.route === 'retry' || undefined}><summary>Last request</summary><dl>
         <dt>{receipt.source === 'voice' ? 'Heard' : 'Typed'}</dt><dd>{receipt.input}</dd>
         {receipt.interpreted && <><dt>Interpreted as</dt><dd>{receipt.interpreted}</dd></>}
         <dt>Recognized by</dt><dd>{receipt.source === 'typed' ? 'Keyboard' : receipt.online ? 'Online Whisper' : 'Windows speech'}</dd>
@@ -566,14 +626,14 @@ function SpeechSettings({ settings, status, update, refresh }) {
     <p className="field-hint">Choose English (India), shown as en-IN, if it’s installed and works better for your mic or accent.</p>
     <button className="outline-button" onClick={() => refresh(true).catch(error => setNote(error.message))}>Recheck speech languages</button>
     {online?.available && <details><summary>Optional online transcription</summary>
-      <p className="field-hint">Only Talk once can upload a short mic clip to Groq Whisper. Normal listening stays offline. JARVIS has no billing setup and never upgrades your plan. Use a key from a Groq Free Plan account; it has usage limits. A key from a paid account can incur charges.</p>
+      <p className="field-hint">Talk once or an explicitly started online conversation can upload short mic clips to Groq Whisper. Normal listening stays offline. Start online conversation from the jelly’s right-click menu or chat. Say “stop listening” or “stop conversation” to end the online session. JARVIS has no billing setup and never upgrades your plan. Use a key from a Groq Free Plan account; it has usage limits. A key from a paid account can incur charges.</p>
       <label className="field-label" htmlFor="online-speech-key">Groq Free Plan API key</label>
       <input id="online-speech-key" type="password" value={key} onChange={e => setKey(e.target.value)} autoComplete="off" placeholder={online.configured ? 'Key saved' : 'gsk_…'} maxLength={164} />
       <div className="ai-actions">
         <button className="outline-button" disabled={working || !key.trim()} onClick={() => manageKey(false)}>Save API key</button>
         {online.configured && <button className="outline-button" disabled={working} onClick={() => manageKey(true)}>Remove key</button>}
       </div>
-      <Toggle label="Send Talk once clips to Groq" value={settings.onlineSpeech === true} disabled={!online.configured} onChange={value => update({ onlineSpeech: value })} />
+      <Toggle label="Allow online speech when I start it" value={settings.onlineSpeech === true} disabled={!online.configured} onChange={value => update({ onlineSpeech: value })} />
     </details>}
     {note && <p role="status" className="field-hint">{note}</p>}
   </section>;
